@@ -1,0 +1,21 @@
+# --- 运行时数据（绝对不入库） ---
+data/
+logs/
+chrome-profiles/
+*.db
+*.db-wal
+*.db-shm
+*.xlsx
+*.md.tmp
+
+# --- 真实运行配置（含 Base token / open_id，不入库；模板见 config.example.json） ---
+config.json
+
+# --- Python ---
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# --- 临时/探测 ---
+probe_*
+*.tmp

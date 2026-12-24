@@ -1,0 +1,33 @@
+{
+  "_comment": "模板：复制为 config.json 并填入真实值。真实 config.json 已被 .gitignore 排除，严禁入库（公共安全红线，参考濒危项目 agent/README 规范）。",
+  "base_token": "飞书哨兵清单 Base 的 app_token（如 QGlQbZzw6aIseTsS21CcFNxMn7d）",
+  "base_table_id": "哨兵清单表 ID（如 tblDgdSFEoY8U3Q0）",
+  "base_url": "Base 完整链接",
+  "lark_cli": "lark-cli.cmd 绝对路径（如 C:\\\\Users\\\\you\\\\AppData\\\\Roaming\\\\npm\\\\lark-cli.cmd）",
+  "bot_profile": "lark-cli profile 名（如 sentinel）",
+  "notify_open_id": "推送目标用户 open_id（注意：open_id 按应用隔离，须用哨兵应用签发的）",
+  "notify_group_chat_id": "推送群 chat_id（oc_xxx）",
+  "db_path": "SQLite 绝对路径（如 D:\\\\risk-sentinel\\\\data\\\\sentinel.db）",
+  "evidence_dir": "证据快照目录绝对路径",
+  "logs_dir": "日志目录绝对路径",
+  "chrome_profiles_dir": "Playwright 持久 profile 目录",
+  "pace": {
+    "query_interval_sec": 20,
+    "daily_batch_max": 40,
+    "stop_after_consecutive_invalid": 2,
+    "rolling_cycle_days": 7
+  },
+  "poll": {
+    "max_age_hours": 5,
+    "active_hours": [8, 20],
+    "pccz_times": ["09:30", "13:30", "17:30"],
+    "rmfygg_time": "10:30"
+  },
+  "weekly_push": { "weekday": "friday", "time": "17:00" },
+  "evening_push_time": "18:00",
+  "heartbeat_time": "08:30",
+  "daily_doc_id": "固定日报文档 document_id",
+  "daily_doc_url": "固定日报文档链接",
+  "backup_folder_token": "日报备份云文件夹 token",
+  "backup_folder_url": "日报备份云文件夹链接"
+}
