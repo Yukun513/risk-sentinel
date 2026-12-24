@@ -21,6 +21,7 @@ TASKS = [
     ("SentinelPccz1330", "13:30", "pccz"),
     ("SentinelPccz1730", "17:30", "pccz"),
     ("SentinelRmfygg1030", "10:30", "rmfygg"),
+    ("SentinelAiqicha1130", "11:30", "aiqicha"),
     ("SentinelDailyDigest", "18:00", "daily"),
     ("SentinelHeartbeat0830", "08:30", "heartbeat"),
     ("SentinelWeeklyFri1700", "17:00", "weekly"),

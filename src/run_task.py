@@ -92,7 +92,7 @@ def main():
         jlog("daily: " + _json.dumps(r, ensure_ascii=False))
         return
 
-    if task in ("pccz", "rmfygg"):
+    if task in ("pccz", "rmfygg", "aiqicha"):
         if task == "pccz":
             h = cfg["poll"]["active_hours"]
             if not (h[0] <= datetime.now().hour < h[1]):
@@ -102,6 +102,10 @@ def main():
         if task == "pccz":
             from collectors import pccz
             r = pccz.run()
+        elif task == "aiqicha":
+            from collectors import aiqicha
+            limit = int(args[args.index("--limit") + 1]) if "--limit" in args else None
+            r = aiqicha.run(limit)
         else:
             from collectors import rmfygg
             limit = int(args[args.index("--limit") + 1]) if "--limit" in args else None

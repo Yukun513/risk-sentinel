@@ -2,6 +2,15 @@
 
 > 只追加不修改；推翻旧决策时注明"推翻 #N"。
 
+## #12 执行网接入采用分级策略：C（Cookie复用）→ A（OCR）升级制（2026-12-24，推翻 #2 中"砍直连"的长期定论）
+
+研究参考仓库（用户提供清单）结论：
+- `supotato-ipj/zxgk_auto_query-skill`：完整可用的执行网方案（Playwright + 本地 PaddleOCR 验证码微服务 + WAF body-length 检测重试 + SQLite/飞书写入器），代价是 1.5GB OCR 模型 + ~2GB 内存峰值
+- `wangyidong1923/Skynet`（生产级九维度平台）：执行网采集用 DrissionPage + **首次人工登录滑块 + Cookie 复用**，生产验证可行
+- `gwljt/aiqicha_scraper`：nodriver 只抓工商基础信息，未解决司法配额墙（本项目 requests+cookie 路线更轻已跑通）
+
+分级策略：**先 C 后 A**。C=首次人工登录执行网（滑块）存 Cookie，Cookie 有效期内免验证直查（Skynet 生产模式）；实测 Cookie 有效期 <1 周则升级 A（OCR 全套，仓库已在 research/）。推翻 #2 的"砍直连"长期定论——官方执行标的金额值得分级接入，aiqicha 总量 delta 继续当全天候兜底层。
+
 ## #1 双系统分工：哨兵=增量事件流，濒危=存量变量（2026-12-24，用户拍板）
 
 哨兵回答"刚刚发生了什么"，濒危回答"现在什么状态、哪里变了"。哨兵不做状态对比、不碰企查查账号，避免同一件事两个系统说两遍、避免限频连坐。

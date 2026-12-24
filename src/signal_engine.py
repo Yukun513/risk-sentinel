@@ -26,9 +26,11 @@ SEVERITY = {
     "zhongben": "P0",          # 终本案件
     "tax_violation": "P0",     # 重大税收违法
     "equity_freeze": "P0",     # 股权冻结
+    "status_change": "P0",     # 存续状态变更（注销/吊销/迁出）
     "executed": "P1",          # 被执行新立案
     "limit_high": "P1",        # 限制高消费
     "penalty_large": "P1",     # 大额行政处罚
+    "risk_change": "P1",       # 爱企查风险总量变动
     "litigation": "P2",        # 开庭/送达公告
     "penalty": "P2",           # 一般行政处罚
     "change_record": "P2",     # 工商变更（突击变更→升P1由采集器标注）
@@ -41,7 +43,8 @@ TYPE_LABEL = {
     "executed": "被执行", "limit_high": "限高", "penalty_large": "大额行政处罚",
     "litigation": "涉诉公告", "penalty": "行政处罚", "change_record": "工商变更",
     "court_meeting": "债权人会议", "investor_recruit": "招募投资人",
-    "business_abnormal": "经营异常",
+    "business_abnormal": "经营异常", "status_change": "存续状态变更",
+    "risk_change": "风险总量变动",
 }
 
 # 按事件类型的卡片模板（给领导看的三问：发生了什么→多严重→该干什么）。
@@ -116,6 +119,15 @@ TEMPLATES = {
         "keys": [("变更项", "item"), ("变更前", "before"), ("变更后", "after"),
                  ("变更日期", "date")],
         "action": "近1-2年突击变更法代/大股东=资产转移典型前兆，必核",
+    },
+    "status_change": {
+        "keys": [("变更前", "before"), ("变更后", "after")],
+        "action": "存续状态变更（注销/吊销/迁出）=主体资格异动，立即核对台账与债权敞口",
+    },
+    "risk_change": {
+        "keys": [("自身风险", "before"), ("变更后", "after"), ("变动幅度", "delta"),
+                 ("关联风险", "union_after")],
+        "action": "明细归因：打开爱企查链接看新增条目（免费额度受限时用爱企查APP核）",
     },
 }
 
