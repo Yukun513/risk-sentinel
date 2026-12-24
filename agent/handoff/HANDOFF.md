@@ -49,3 +49,7 @@
 - 推送假阳性事故与回读校验要求见 BUSINESS_LOGIC 铁律 4
 - research/ 目录下的参考仓库克隆不入库（.gitignore 已排除）
 - Chromium 重装必须带镜像变量 `PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright/`（官方 CDN 会卡死）
+
+## 附记（12-24 下班前）
+
+creditchina v6 探测脚本已修复（验证码截图可选化——此前抓隐藏元素崩溃）未跑；下次会话直接 `python -X utf8 src/probe_cc_flow.py`，弹出窗口读一次验证码发进来即可（脚本等 cc_code.txt 最长 8 分钟）。用户已确认下周继续。
