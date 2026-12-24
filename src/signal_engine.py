@@ -198,10 +198,11 @@ def save_evidence(cfg: dict, company: str, ref: str, raw: str, ext: str = "json"
 def ingest(conn, cfg: dict, *, company: str, signal_type: str, ref: str,
            source: str, title: str = "", court: str = "", amount: str = "",
            url: str = "", detail: dict | None = None,
-           evidence_path: str = "") -> dict:
+           evidence_path: str = "", silent: bool = False) -> dict:
     """落一条信号。返回 {'action': 'new'|'merged', 'severity': str}。
 
     merged = 归一键已存在（本轮或历史已落过），只追加来源，不重复推送。
+    silent=True = 基线模式：落库但标记已推送、不实际推送（首跑灌历史用）。
     """
     sev = SEVERITY[signal_type]
     key = normalize_key(company, signal_type, ref)
@@ -243,15 +244,15 @@ def ingest(conn, cfg: dict, *, company: str, signal_type: str, ref: str,
     conn.execute(
         "INSERT INTO signals(norm_key, company_name, signal_type, severity, case_no, "
         "court, amount, detail, sources, evidence_path, first_seen, last_seen, "
-        "confirmed, pushed, push_level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,?)",
+        "confirmed, pushed, push_level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)",
         (key, company, signal_type, sev, case_no_x, court, amount,
          json.dumps(detail or {}, ensure_ascii=False),
          json.dumps([source], ensure_ascii=False), evidence_path, now, now,
-         PUSH_MODE[sev]))
+         1 if silent else 0, PUSH_MODE[sev]))
     conn.commit()
     sig = conn.execute("SELECT id FROM signals WHERE norm_key=?", (key,)).fetchone()
 
-    if sev == "P0":
+    if sev == "P0" and not silent:
         row = {"signal_type": signal_type, "severity": sev, "company_name": company,
                "case_no": ref, "detail": json.dumps(detail, ensure_ascii=False),
                "evidence_path": evidence_path}

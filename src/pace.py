@@ -36,9 +36,9 @@ def cfg() -> dict:
 
 
 def _pace_channel(channel: str) -> str:
-    """查询型渠道受节奏纪律；轮询型（pccz）不受。rmfygg 按日批逐企业查询，受纪律。"""
+    """查询型渠道受节奏纪律；pccz 现为逐企业搜索也纳入。"""
     return channel if channel in ("zxgk", "creditchina", "gsxt", "aiqicha",
-                                  "rmfygg") else ""
+                                  "rmfygg", "pccz") else ""
 
 
 def now_cst() -> datetime:

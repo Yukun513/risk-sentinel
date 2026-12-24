@@ -69,6 +69,11 @@ def main():
             jlog(f"catchup: rmfygg overdue ({rmf:.0f}h), running")
             from collectors import rmfygg
             rmfygg.run()
+        aqc = last_ok_age_hours("aiqicha")
+        if aqc > 26:
+            jlog(f"catchup: aiqicha overdue ({aqc:.0f}h), running")
+            from collectors import aiqicha
+            aiqicha.run()
         return
 
     if task == "heartbeat":

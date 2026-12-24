@@ -3,49 +3,49 @@
 > 本文件仅保留**最新一期**交接摘要。历史交接记录永久保存在 `agent/logs/SESSION_LOG.md`。
 
 - **上一位 Agent**：Claude Code（Sonnet 5.5）
-- **交接日期**：2026-12-24
-- **对应 Session ID**：`20261224-ClaudeCode-001`（项目从 0 到 1 当日立项当日上线）
+- **交接日期**：2026-12-24（Phase 3 爱企查接入完成的更新版）
+- **对应 Session ID**：`20261224-ClaudeCode-002`（承接 `20261224-ClaudeCode-001` Phase 1+2）
 - **工作分支**：`main`
-- **本轮 Commit**：`0b313c3`（v1 全量）、`b854376`（根 README）
-- **是否已推送**：是（origin/main，SSH）
+- **本轮 Commit**：`781f04c`（爱企查采集器+DECISIONS #12）、`4f982c4`（research 出库）
+- **是否已推送**：是
 
 ---
 
-## 一、本轮完成了什么
+## 一、本轮完成了什么（Phase 3 第一批）
 
-项目从零建成并上线运行（Phase 1+2 全量交付），全部经真实渠道验证：
-
-1. **地基**：SQLite 四表库 + pace 节奏纪律原件（间隔/日配额/连续无效停手/滚动选取）+ notifier 通知层（node 直调 lark-cli，多行安全）
-2. **双渠道采集**：破产网（纯 requests，按天分窗绕 50 页翻页上限）+ 法院公告网（纯 requests，逐企业 searchContent）。真批验证：rmfygg 31/31 家 0 错误 48 信号；pccz 49 页/日
-3. **信号引擎**：归一化键防重播四层（同指纹/跨源同案号/事件链节点/异类型），四场景测试套全过；14 类事件卡片模板（决定性字段+行动提示）；案号正则兼容汉字数字混排
-4. **推送链路**：P0 即时推群（端到端+回读校验）；每日 18:00 三色卡片（红 P0/黄 P1P2/绿平安）+ 固定文档每日覆写 + 云文件夹按日备份（防同名副本标记）
-5. **调度**：8 个 schtasks 任务注册（破产网×3、法院公告网、日报、心跳、周报、开机补跑）
-6. **治理**：Base「哨兵清单」6 维护列+8 信号列建成并灌入 31 家朗基系测试清单；仓库私有化上 GitHub；agent/ 交接中枢建成
+1. **爱企查采集器上线（31/31 基线建成）**：百度"调试窗口"自动化检测拦截 Playwright（stealth 补丁无效实测）→ 最终走 **requests+登录 cookie 路线**（cookie 从 Playwright profile 导出）。搜索结果页 SSR 的 `window.pageData.result.resultList` 带 `risk.selfRiskTotal/unionRiskTotal` + openStatus——免费账号可得的全部监控面。
+2. **总量 delta 监控设计**：每轮记录 (self_risk, union_risk, open_status) 存 `aqc_snapshot` 表 → 与上次快照比对 → open_status 变更=P0 status_change；risk 总量变动=P1 risk_change（明细归因需 VIP/人工，卡片带爱企查链接）。首日基线 25/31 家带风险总量。
+3. **免费账号边界确认**：司法列表明细被 limitForward 配额墙拦（list=null，remainCount=0，p/s/pageNo/pageSize/start/length 变体全试无效）——分项明细（被执行/失信/限高逐条+金额）是 VIP 特性。
+4. **pccz 重构**：17:30 例行轮询实证"单日公告量>50 页翻页上限"（partial），日期翻页模式在傍晚必然漏尾巴。重构为**按企业 cbt 搜索**（31 家×3 轮/日=93 请求，永不触顶），加首跑基线静默+推送防洪闸（单轮 P0>10 转静默）。
+5. **参考仓库研究**（用户提供清单，结论入 DECISIONS #12）：zxgk_auto_query-skill（OCR 方案完整但重）/Skynet（生产验证 Cookie 复用模式）/aiqicha_scraper（仅基础信息，无突破）。执行网定分级接入：先 C（人工登录存 Cookie）后 A（OCR 升级），推翻 #2 的"砍直连"长期定论。
+6. **新信号类型**：status_change(P0 存续状态变更)/risk_change(P1 风险总量变动) + 卡片模板。
+7. **交接机制补齐**：agent/handoff/{HANDOFF,HANDOFF_TEMPLATE} + agent/logs/SESSION_LOG + 根 README（用户指出缺失后补）。
 
 ## 二、当前系统状态
 
-- 运行中：破产网 3 次/日、法院公告网 1 次/日、日报 18:00、心跳 08:30、周报周五 17:00、开机补跑
-- 首日战果：12 家 48 条 P2 涉诉信号（朗基系），0 破产——与濒危系统"可触达"判断一致
-- Phase 3 进行中：creditchina.py 骨架+加速乐已验证可过（Playwright+禁代理）；aiqicha.py 登录/探测骨架完成；base_write.py 八列回写代码完成待查询层联调
+- **三渠道满覆盖**：pccz 31/31、rmfygg 31/31、aiqicha 31/31
+- 调度 9 任务：pccz×3（09:30/13:30/17:30）、rmfygg 10:30、aiqicha 11:30、日报 18:00、心跳 08:30、周报周五 17:00、开机补跑
+- 信号：48 条 P2 涉诉；delta 信号从 12-25 11:30 起产生
+- 首个自动触发实证：17:30 SentinelPccz1730 schtask 自动跑了（虽因此发现触顶问题——这正是自动化的价值）
 
 ## 三、未完成与阻塞
 
-1. **creditchina**：验证码流程未闭环——结果页验证码弹窗延迟渲染（v4 探测采样过早误判无弹窗）；v5（等足弹窗再处理）已写好未跑；**待用户协助读一次验证码**验证"会话内一次验、全批免验"
-2. **aiqicha**：骨架完成，待 `--login`（用户扫码一次）→ `--discover`（摸 __INITIAL_STATE__ 结构）→ 日批实现
-3. **bot 粒度 scope**：base:record:* 等 11 项待用户在控制台发版；期间 Base 读写走 bot→user 兜底，docx 覆写直接 user 身份（token 靠每日任务滚动续期）
-4. **Chromium 下载**：官方 CDN 卡死，已换 npmmirror 镜像装好（注意：以后重装也要带 `PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright/`）
+1. **creditchina 验证码会话持久性未验证**：结果页验证码弹窗延迟渲染（v4 采样过早误判），v5 探测脚本（probe_cc_flow.py）就绪待用户配合读一次验证码。已搁置，不阻塞主线。
+2. **aiqicha 免费边界**：司法明细列表 VIP 墙，delta 只报"总量变了"，归因需人工打开爱企查链接（卡片带链接）。
+3. **bot 粒度 scope**：base:record:* 等 11 项待用户控制台发版（老项）。
+4. **zxgk C 方案**：待用户人工登录执行网存 Cookie（滑块一次），之后接入采集器拿官方金额。
 
 ## 四、下一步建议（按优先级）
 
-1. 跑 v5 探测（probe_cc_flow.py 已就绪）闭环 creditchina 验证码持久性 → 定型采集器
-2. aiqicha --login 请用户扫码 → --discover 摸页面结构 → 日批实现（覆盖被执行/限高/终本/经营异常/股权冻结五列，含金额）
-3. bot scope 发版后把 user 兜底改成断言 bot（避免静默降级常态化）
-4. 观察期 3 天无人值守验收（2026-12-24 18:00 起算）
-5. 周五首跑周报后校对格式
+1. 明日 11:30 aiqicha 第二轮 → delta 信号首验 → base_write 八列回写真批联调
+2. 用户配合两项人工动作：zxgk 登录（C 方案）、creditchina 验证码（恢复第三渠道）
+3. 周五周报首跑校对
+4. 3 天无人值守观察期验收
 
 ## 五、风险与注意事项
 
-- **推送假阳性**是本项目发生过最险的事故（ok:true 实发"-"）：任何推送改动必须 mget 回读校验（BUSINESS_LOGIC 铁律 4）
-- pace/防重播/分级口径是拍板设计，改动前读 DECISIONS.md
-- lark-cli 的坑集中记录在 DATA_DICTIONARY.md 四（位置数组嵌套/相对路径/open_id 应用隔离）
-- 搜索"信用中国 搜不到=没异常"是误解：结果页未发过搜索 API，属"没查成"，勿据此写无风险
+- **百度系检测硬**：aiqicha 一律 requests+cookie，Playwright 访问 aiqicha 会被"调试窗口"拦截（stealth 无效已实测）；cookie 导出用 headless 加载首页即可（首页不触发检测）
+- **creditchina"搜不到=没异常"是误读**：v3/v4 实证结果页未发过搜索 API（0 请求），是"没查成"——勿据此写无风险
+- 推送假阳性事故与回读校验要求见 BUSINESS_LOGIC 铁律 4
+- research/ 目录下的参考仓库克隆不入库（.gitignore 已排除）
+- Chromium 重装必须带镜像变量 `PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright/`（官方 CDN 会卡死）
