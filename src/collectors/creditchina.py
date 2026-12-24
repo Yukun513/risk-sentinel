@@ -26,17 +26,21 @@ PROFILE = Path(r"D:\risk-sentinel\chrome-profiles\creditchina")
 def new_page(headless: bool = True):
     from playwright.sync_api import sync_playwright
     pw = sync_playwright().start()
-    browser = pw.chromium.launch(
+    PROFILE.mkdir(parents=True, exist_ok=True)
+    ctx = pw.chromium.launch_persistent_context(
+        str(PROFILE),
         headless=headless,
-        args=["--no-proxy-server", "--disable-blink-features=AutomationControlled"])
-    ctx = browser.new_context(
-        user_data_dir=str(PROFILE),
+        args=["--no-proxy-server", "--disable-blink-features=AutomationControlled"],
         user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"),
         viewport={"width": 1440, "height": 900},
         locale="zh-CN")
-    page = ctx.new_page()
-    return pw, browser, ctx, page
+    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    return pw, browser_or_none(ctx), ctx, page
+
+
+def browser_or_none(ctx):
+    return None  # persistent_context 无独立 browser 对象，close 用 ctx
 
 
 def discover(keyword: str = "朗基地产集团有限公司") -> dict:
@@ -68,7 +72,7 @@ def discover(keyword: str = "朗基地产集团有限公司") -> dict:
             out["after_title"] = page.title()
         out["api_reqs"] = [u for u in reqs if "creditchina" in u][:15]
     finally:
-        browser.close()
+        ctx.close()
         pw.stop()
     return out
 
