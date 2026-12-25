@@ -33,7 +33,8 @@ WORK = Path(r"D:\risk-sentinel\logs")
 TYPE_ORDER = ["bankruptcy", "court_meeting", "investor_recruit", "executed",
               "shixin", "zhongben", "limit_high", "equity_freeze",
               "tax_violation", "penalty_large", "penalty", "litigation",
-              "change_record", "business_abnormal"]
+              "change_record", "business_abnormal",
+              "status_change", "risk_change"]
 TYPE_DOC_LABEL = {**TYPE_LABEL, "bankruptcy": "破产（含申请/审查/受理）",
                   "litigation": "涉诉公告（起诉/开庭/送达）"}
 
