@@ -277,7 +277,9 @@ class LarkRunner:
         return ["lark-cli"]
 
     def call(self, args: list[str], as_identity: str = "bot", cwd: Path | None = None) -> dict:
-        cmd = [*self.base_cmd, *args, "--as", as_identity, "--profile", self.profile, "--json"]
+        cmd = [*self.base_cmd, *args, "--as", as_identity, "--profile", self.profile]
+        if "--json" not in args:  # 写操作已用 --json 传 payload，勿再追加
+            cmd.append("--json")
         r = subprocess.run(
             cmd,
             capture_output=True,
