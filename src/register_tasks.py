@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """注册风控哨兵的全部 schtasks 计划任务（幂等，/f 覆盖）。
 
-任务清单（2026-12-24 修订频率）：
+任务清单（2026-12-28 修订：aiqicha 按 300 家/日容量设计）：
 - SentinelPccz0930/1330/1730  破产网每日 3 轮（P0 破产延迟 ≤4h）
 - SentinelRmfygg1030          法院公告网日批 10:30（逐企业搜）
+- SentinelAiqicha1130/1500    爱企查日批 300 家：11:30 主批 + 15:00 当天未查补齐
 - SentinelStartupCatchUp      开机/登录兜底补跑
 后续阶段追加：SentinelZxgkBatch / SentinelCreditchinaBatch / SentinelGsxtCheck /
 SentinelEveningPush(18:00) / SentinelWeekly(周五17:00) / SentinelHeartbeat(08:30)
@@ -22,6 +23,7 @@ TASKS = [
     ("SentinelPccz1730", "17:30", "pccz"),
     ("SentinelRmfygg1030", "10:30", "rmfygg"),
     ("SentinelAiqicha1130", "11:30", "aiqicha"),
+    ("SentinelAiqicha1500", "15:00", "aiqicha"),
     ("SentinelDailyDigest", "18:00", "daily"),
     ("SentinelHeartbeat0830", "08:30", "heartbeat"),
     ("SentinelWeeklyFri1700", "17:00", "weekly"),

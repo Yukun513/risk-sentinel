@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS aqc_snapshot (
   union_risk INTEGER,
   open_status TEXT,
   pid TEXT,
+  reg_no TEXT,
   updated_at TEXT
 );
 """
@@ -96,6 +97,7 @@ def search_company(sess, name: str) -> dict | None:
                     "self_risk": risk.get("selfRiskTotal"),
                     "union_risk": risk.get("unionRiskTotal"),
                     "open_status": ent.get("openStatus", ""),
+                    "reg_no": ent.get("regNo", ""),
                     "logged_in": is_login}
     return {"pid": "", "self_risk": None, "union_risk": None,
             "open_status": "", "logged_in": d.get("isLogin")}  # 精确匹配不到=无此主体
@@ -106,11 +108,20 @@ def run(limit: int | None = None) -> dict:
     cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     conn = get_conn(cfg["db_path"])
     conn.executescript(AQ_SCHEMA_EXTRA)  # 首次建 aqc_snapshot 表
+    try:
+        conn.execute("ALTER TABLE aqc_snapshot ADD COLUMN reg_no TEXT")  # 老库补列
+    except Exception:
+        pass
     sess = make_session()
     if sess is None:
         conn.close()
         return {"error": "cookie export failed"}
-    batch = pace.due_companies(conn, "aiqicha", limit)
+    remain = pace.daily_limit("aiqicha") - pace.count_today(conn, "aiqicha")
+    if remain <= 0:
+        conn.close()
+        return {"channel": "aiqicha", "batch": 0, "skipped": "daily quota full"}
+    want = min(remain, limit) if limit else remain
+    batch = pace.due_companies(conn, "aiqicha", want, skip_today=True)
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     ok_n = err_n = new_signals = 0
@@ -137,12 +148,12 @@ def run(limit: int | None = None) -> dict:
         # 更新快照
         conn.execute(
             "INSERT INTO aqc_snapshot(company_id, self_risk, union_risk, open_status, "
-            "pid, updated_at) VALUES(?,?,?,?,?,?) "
+            "pid, reg_no, updated_at) VALUES(?,?,?,?,?,?,?) "
             "ON CONFLICT(company_id) DO UPDATE SET self_risk=excluded.self_risk, "
             "union_risk=excluded.union_risk, open_status=excluded.open_status, "
-            "pid=excluded.pid, updated_at=excluded.updated_at",
+            "pid=excluded.pid, reg_no=excluded.reg_no, updated_at=excluded.updated_at",
             (comp["id"], info["self_risk"], info["union_risk"],
-             info["open_status"], info["pid"], now))
+             info["open_status"], info["pid"], info.get("reg_no", ""), now))
         if prev is None:
             conn.commit()
             continue  # 首次扫描只建基线，不报

@@ -116,6 +116,12 @@ def main():
             limit = int(args[args.index("--limit") + 1]) if "--limit" in args else None
             r = rmfygg.run(limit)
         jlog(json.dumps(r, ensure_ascii=False))
+        try:
+            import base_write
+            bw = base_write.run(task)
+            jlog("base_write: " + json.dumps(bw, ensure_ascii=False))
+        except Exception as e:
+            jlog(f"base_write failed: {e}")
         print(json.dumps(r, ensure_ascii=False))
     conn.close()
 

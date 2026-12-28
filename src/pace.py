@@ -35,6 +35,12 @@ def cfg() -> dict:
     return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
 
 
+def daily_limit(channel: str) -> int:
+    """渠道级日批上限：channel_daily_max 可按渠道覆盖默认 daily_batch_max。"""
+    p = cfg()["pace"]
+    return int((p.get("channel_daily_max") or {}).get(channel, p["daily_batch_max"]))
+
+
 def _pace_channel(channel: str) -> str:
     """查询型渠道受节奏纪律；pccz 现为逐企业搜索也纳入。"""
     return channel if channel in ("zxgk", "creditchina", "gsxt", "aiqicha",
@@ -55,7 +61,7 @@ def pre_check(conn: sqlite3.Connection, channel: str, want: int = 1) -> tuple[bo
     if not ch:
         return True, "poll channel: no quota"
     day = day_key()
-    dmax = cfg()["pace"]["daily_batch_max"]
+    dmax = daily_limit(channel)
     today_n = count_today(conn, channel)
     if today_n + want > dmax:
         return False, f"{channel} 日配额 {today_n}/{dmax} 已满——欠账顺延次日"
@@ -113,15 +119,23 @@ def hit_invalid_stop(channel: str) -> bool:
 
 
 def due_companies(conn: sqlite3.Connection, channel: str,
-                  limit: int | None = None) -> list[sqlite3.Row]:
-    """滚动批选取：最久未有效查询的 active 企业优先（欠账优先）。"""
-    cycle = cfg()["pace"]["rolling_cycle_days"]
+                  limit: int | None = None, skip_today: bool = False) -> list[sqlite3.Row]:
+    """滚动批选取：最久未有效查询的 active 企业优先（欠账优先）。
+
+    skip_today=True 时排除当天已查过的企业（给“当天补齐”型任务用，避免重复请求）。
+    """
+    where = "c.status='active'"
+    params: list = [channel]
+    if skip_today:
+        where += " AND (s.last_ok_date IS NULL OR s.last_ok_date <> ?)"
+        params.append(day_key())
+    params.append(limit or daily_limit(channel))
     q = conn.execute(
         "SELECT c.id, c.name, COALESCE(s.last_ok_date, '1970-01-01') AS last_ok "
         "FROM companies c LEFT JOIN scan_state s "
         "  ON s.company_id = c.id AND s.channel = ? "
-        "WHERE c.status='active' "
+        f"WHERE {where} "
         "ORDER BY last_ok ASC, c.id ASC LIMIT ?",
-        (channel, limit or cfg()["pace"]["daily_batch_max"]),
+        params,
     )
     return q.fetchall()
