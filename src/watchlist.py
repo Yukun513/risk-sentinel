@@ -99,6 +99,23 @@ def _val(field: dict) -> object:
     return v
 
 
+# 状态归一：中英文双兼容，留空默认视为 active（支持「只填企业名称即可加入监控」）
+STATUS_MAP = {
+    "监控中": "active",
+    "active": "active",
+    "暂停": "paused",
+    "paused": "paused",
+    "移除": "removed",
+    "removed": "removed",
+    "": "active",
+}
+
+
+def _normalize_status(raw_val: object) -> str:
+    s = str(raw_val or "").strip()
+    return STATUS_MAP.get(s, STATUS_MAP.get(s.lower(), "active"))
+
+
 def sync() -> dict:
     cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     if not cfg.get("base_token"):
@@ -111,16 +128,20 @@ def sync() -> dict:
     for rec in records:
         rid = rec.get("record_id")
         f = rec.get("fields", {})
-        name = _val(f.get(FIELDS["name"]))
-        if not rid or not name:
+        raw_name = _val(f.get(FIELDS["name"]))
+        if not rid or not raw_name:
+            continue
+        clean_name = "".join(str(raw_name).splitlines()).strip()
+        if not clean_name:
             continue
         seen_rids.add(rid)
+        raw_status = _val(f.get(FIELDS["status"])) if FIELDS["status"] in f else _val(f.get("监控状态"))
         row = {
-            "name": str(name).strip(),
+            "name": clean_name,
             "credit_code": str(_val(f.get(FIELDS["credit_code"])) or "").strip() or None,
             "tag": str(_val(f.get(FIELDS["tag"])) or "").strip() or None,
             "is_core": 1 if _val(f.get(FIELDS["is_core"])) in (True, 1, "true", "是") else 0,
-            "status": str(_val(f.get(FIELDS["status"])) or "active").strip(),
+            "status": _normalize_status(raw_status),
             "base_record_id": rid,
             "notes": str(_val(f.get(FIELDS["notes"])) or "").strip() or None,
         }

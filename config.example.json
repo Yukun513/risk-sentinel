@@ -1,7 +1,9 @@
 {
   "_comment": "模板：复制为 config.json 并填入真实值。真实 config.json 已被 .gitignore 排除，严禁入库（公共安全红线，参考濒危项目 agent/README 规范）。",
   "base_token": "飞书哨兵清单 Base 的 app_token（如 QGlQbZzw6aIseTsS21CcFNxMn7d）",
-  "base_table_id": "哨兵清单表 ID（如 tblDgdSFEoY8U3Q0）",
+  "base_table_id": "表 1「哨兵清单」table_id（如 tblDgdSFEoY8U3Q0）",
+  "events_table_id": "表 2「风险事件明细」table_id（运行 setup_base.py 自动生成并回写）",
+  "ops_table_id": "表 3「待核查与渠道运维」table_id（运行 setup_base.py 自动生成并回写）",
   "base_url": "Base 完整链接",
   "lark_cli": "lark-cli.cmd 绝对路径（如 C:\\\\Users\\\\you\\\\AppData\\\\Roaming\\\\npm\\\\lark-cli.cmd）",
   "bot_profile": "lark-cli profile 名（如 sentinel）",

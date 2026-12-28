@@ -32,7 +32,7 @@ CONFIG_PATH = Path(r"D:\risk-sentinel\config.json")
 LARK_CLI = r"C:\Users\ljadmin\AppData\Roaming\npm\lark-cli.cmd"
 PROFILE = "sentinel"
 
-# 信号类型 → Base 列名
+# 信号类型 → Base 9 列名
 TYPE_TO_COLUMN = {
     "bankruptcy": "破产", "court_meeting": "破产", "investor_recruit": "破产",
     "shixin": "失信",
@@ -42,15 +42,19 @@ TYPE_TO_COLUMN = {
     "limit_high": "限高",
     "zhongben": "终本",
     "business_abnormal": "经营异常",
+    "equity_freeze": "股权冻结",
 }
 
-# 渠道 → 该渠道负责"未命中也要写无风险"的列（查询型渠道才有能力判无风险；
-# 轮询型渠道查不到公告≠无风险，不回写无风险）
+# 渠道 → 该渠道负责"未命中也要写无风险"的列（严格遵守空数据≠无风险：
+# 爱企查免费版司法明细被 limitForward 墙拦截，绝不可把被执行/失信/限高/终本判为无风险）
 CHANNEL_COVERS = {
     "pccz": [],
     "rmfygg": [],
     "creditchina": ["失信", "行政处罚", "欠税/税收违法"],
-    "aiqicha": ["被执行", "失信", "限高", "终本", "经营异常"],
+    "zxgk": ["被执行", "失信", "限高", "终本"],
+    "aiqicha": [],  # 仅搜索雷达不可判具体列无风险；由细粒度能力 aiqicha:abnormal / aiqicha:stock_freeze 判定
+    "aiqicha:abnormal": ["经营异常"],
+    "aiqicha:stock_freeze": ["股权冻结"],
     "gsxt": ["经营异常"],
 }
 
