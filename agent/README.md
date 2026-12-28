@@ -23,7 +23,7 @@
 | `agent/PROJECT_MEMORY.md` | 长期背景、目标用户、硬约束、演进史 | 低频更新（战略/约束变动时） |
 | `agent/BUSINESS_LOGIC.md` | 信号源分层、增量/存量边界、分级口径、防重播四层、卡片与文档形态、字段模板 | 业务规则变化时同步更新 |
 | `agent/ARCHITECTURE.md` | 代码目录、模块职责、数据流、调度表、运行与测试方式 | 代码架构变动时同步更新 |
-| `agent/DATA_DICTIONARY.md` | SQLite 四表字段、Base 列口径、信号类型枚举、severity 定义 | Schema 或口径变化时更新 |
+| `agent/DATA_DICTIONARY.md` | SQLite 四表字段、台账 8 表结构与因子映射、信号类型枚举、severity 定义 | Schema 或口径变化时更新 |
 | `agent/DECISIONS.md` | 关键决策记录（含被否掉的方案与理由） | 每次重大取舍后追加 |
 | `agent/KNOWN_ISSUES.md` | 未解决问题、待办、被砍渠道的原因 | 持续更新 |
 | `agent/CURRENT_STATUS.md` | 各模块实现状态与验证界限 | 每次交付后更新 |
@@ -33,7 +33,7 @@
 
 - 本仓库**当前为私有**。`config.json`（含 Base token、open_id、群 ID）已被 `.gitignore` 排除，模板见 `config.example.json`。
 - 若未来转 Public：沿用濒危项目红线——严禁在任何跟踪文件写入真实 API Key、飞书 Base Token、表 ID、`open_id`、群 ID、租户域名、企业台账内容；真实配置走 gitignore 的 `config.json`。
-- 监控清单内容（31 家朗基系测试企业）目前随 `langji_members.json` 入库；转 Public 前必须评估名单敏感性。
+- 监控清单内容（31 家朗基系测试企业）**已不在本仓库落盘**：唯一源是飞书多维表格 T1 企业总表（`base_table_id`，token 见 gitignore 的 `config.json`）；本地 `data\sentinel.db` 中的 `companies` 为运行时快照。转 Public 前必须评估名单敏感性（数据库文件与 `data\` 下备份均不得入库）。
 
 ## 四、标准接手提示词
 
@@ -43,7 +43,7 @@
 读取 D:\risk-sentinel\agent\ 下全部文档，理解风控哨兵项目：
 1. 先读 README.md（分工边界与安全红线）和 CURRENT_STATUS.md（现在做到哪了）
 2. 业务口径改动前必读 BUSINESS_LOGIC.md 的「防重播四层」与「分级口径」——这些是拍板过的设计，不要自行变更
-3. 铁律：空数据≠无风险；绝不自动登录；绝不自动降级换数据源；多行推送走 node 直调；推送必须回读校验
+3. 铁律：空数据≠无风险；T2 计数只单调上调、绝不回写 0 或覆盖外部全量快照；绝不自动登录；绝不自动降级换数据源；多行推送走 node 直调；推送必须回读校验
 4. 改动后更新 CURRENT_STATUS.md，重大取舍追加 DECISIONS.md
 ```
 
