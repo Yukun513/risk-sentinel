@@ -2,6 +2,13 @@
 
 > 只追加不修改；推翻旧决策时注明"推翻 #N"。
 
+## #15 Base v2 三表升级落地（2026-12-28）
+
+- 远程 v2 设计（1e6b13c）与本轮 #14 改动合并：`base_write` 保留 node 直调 + `--json` 去重 + 按记录聚合批写，吸收远程 9 列映射（含 股权冻结）与 zxgk/aiqicha:abnormal/aiqicha:stock_freeze 能力列
+- 列名对齐 v2：`最后核查日期` → `最近有效扫描`、`自身风险数` → `爱企查自身风险`（现场改名保数据，避免 setup_base 建重复列）；`关联风险数`/`最近信号摘要` 保留为扩展列
+- `setup_base.py` 已正式执行：表1 新增 存续状态/爱企查链接/股权冻结/最高风险等级/累计预警数，状态列无损迁移为中文（监控中），新建 表2 风险事件明细(tblcLkDMDlpp7M4a)、表3 待核查与渠道运维(tblJiwkPRAED3pIt)，table_id 已写回 config.json
+- 修 setup_base 同款 `--json` 重复追加 bug（node 直调时命令已含 payload flag）
+
 ## #14 Base 字段补充 + 回写接通（2026-12-28，用户"补充"拍板）
 
 - 哨兵清单新增 4 列：`最后核查日期`(datetime) / `自身风险数`(number) / `关联风险数`(number) / `最近信号摘要`(text)；`信用代码`列由 aiqicha 搜索结果 `regNo` 自动回填（Base 空时才写）
