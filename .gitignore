@@ -22,3 +22,6 @@ probe_*
 
 # --- 参考仓库研究（本地克隆，不入库） ---
 research/
+
+# --- 本地工作记忆（含 base_token 等运行标识，不入库） ---
+.workbuddy/

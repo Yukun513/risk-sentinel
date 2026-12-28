@@ -17,7 +17,6 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from bootstrap import get_conn  # noqa: E402
 import notifier  # noqa: E402
 
 SEVERITY = {
@@ -34,6 +33,7 @@ SEVERITY = {
     "litigation": "P2",        # 开庭/送达公告
     "penalty": "P2",           # 一般行政处罚
     "change_record": "P2",     # 工商变更（突击变更→升P1由采集器标注）
+    "judgment": "P2",          # 裁判文书（rmfygg 公告类裁判文书）
 }
 PUSH_MODE = {"P0": "instant", "P1": "evening", "P2": "weekly"}
 
@@ -44,7 +44,7 @@ TYPE_LABEL = {
     "litigation": "涉诉公告", "penalty": "行政处罚", "change_record": "工商变更",
     "court_meeting": "债权人会议", "investor_recruit": "招募投资人",
     "business_abnormal": "经营异常", "status_change": "存续状态变更",
-    "risk_change": "风险总量变动",
+    "risk_change": "风险总量变动", "judgment": "裁判文书",
 }
 
 # 按事件类型的卡片模板（给领导看的三问：发生了什么→多严重→该干什么）。
@@ -109,6 +109,12 @@ TEMPLATES = {
         "keys": [("对方当事人", "tosendPeople"), ("公告类型", "noticeType"),
                  ("发布法院", "court"), ("发布日期", "publishDate")],
         "action": "看对手方：银行=断贷，施工方=项目停摆，供应商=供应链恶化",
+    },
+    "judgment": {
+        "keys": [("当事人", "tosendPeople"), ("公告类型", "noticeType"),
+                 ("审理法院", "court"), ("发布日期", "publishDate"),
+                 ("公告案号", "noticeCode")],
+        "action": "裁判文书已公开=判决生效可执行；核对判决金额与我方债权顺位",
     },
     "business_abnormal": {
         "keys": [("列入事由", "reason"), ("列入机关", "authority"),

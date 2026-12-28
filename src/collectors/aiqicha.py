@@ -103,6 +103,81 @@ def search_company(sess, name: str) -> dict | None:
             "open_status": "", "logged_in": d.get("isLogin")}  # 精确匹配不到=无此主体
 
 
+def fetch_change_intel(sess, pid: str) -> list[dict] | None:
+    """爱企查风险视点明细（2026-12-28 发现）。
+
+    GET riskv2/riskBannerTotalajax?pid={pid} → data.selfIntelData[]
+      [{"changeDate": "2026-12-03", "changeContent": "新增 被执行人"}, ...]
+    **不受 limitForward 配额墙限制**（selfRiskajax/unionRiskajax 均被拦，本接口畅通）。
+    返回变更明细列表（可能为空列表）；请求失败返回 None（调用方据此记「未查成」）。
+    """
+    url = f"https://aiqicha.baidu.com/riskv2/riskBannerTotalajax?pid={pid}"
+    try:
+        r = sess.get(url, timeout=25, headers={
+            "Referer": f"https://aiqicha.baidu.com/company_detail_{pid}"})
+        if r.status_code != 200:
+            return None
+        data = (r.json() or {}).get("data") or {}
+    except Exception:
+        return None
+    return data.get("selfIntelData") or []
+
+
+def has_intel_history(conn, company: str) -> bool:
+    """该企业是否已有过 riskBanner 变更明细信号（= 已完成首次回填）。"""
+    row = conn.execute(
+        "SELECT 1 FROM signals WHERE company_name=? "
+        "AND detail LIKE '%aiqicha_riskbanner%' LIMIT 1", (company,)).fetchone()
+    return row is not None
+
+
+def ingest_change_intel(conn, cfg: dict, sess, comp, info: dict, now: str,
+                        silent: bool = False) -> int:
+    """把 selfIntelData 变更明细转成信号（按 changeContent → 因子 → signal_type）。
+
+    返回本轮新增信号数。接口失败/无明细时静默返回 0
+    （不视为「无风险」，只是本轮无增量；runs 表 companies_error 不因此加一）。
+    幂等：ref = 「变更内容|变更日期」→ norm_key 唯一，跨天重复返回自动 merged。
+
+    首次回填（该企业无 riskbanner 历史）走「只入本地库」：
+    - silent=True：落库不推送（避免历史 P0 如「新增 破产重整」一次性轰炸）
+    - detail["backfill"]=True：base_write.signals_since 会排除，不写进共用台账
+      （这些变更发生在数月前，写进 T3「每日新增异常」会被误读为今日新增）
+    之后再出现的新变更走正常链路：推送 + 回写 T2/T2a/T3。
+    """
+    backfill = silent or not has_intel_history(conn, comp["name"])
+    import base_schema as bs
+    pid = info.get("pid") or ""
+    if not pid:
+        return 0
+    items = fetch_change_intel(sess, pid)
+    if not items:
+        return 0
+    url = f"https://aiqicha.baidu.com/company_detail_{pid}"
+    new_n = 0
+    for it in items:
+        cc = (it.get("changeContent") or "").strip()
+        if not cc:
+            continue
+        cdate = (it.get("changeDate") or "").strip()
+        fid, stype = bs.factor_for_aiq_change(cc)
+        title = f"{cc}（{cdate}）" if cdate else cc
+        ev = signal_engine.save_evidence(
+            cfg, comp["name"], f"intel_{cdate}_{cc}", json.dumps(it, ensure_ascii=False))
+        r = signal_engine.ingest(
+            conn, cfg, company=comp["name"], signal_type=stype,
+            ref=f"{cc}|{cdate}", source="aiqicha",
+            title=title, url=url,
+            detail={"changeContent": cc, "changeDate": cdate,
+                    "source_channel": "aiqicha_riskbanner",
+                    "publishDate": cdate,
+                    "backfill": backfill},
+            evidence_path=ev, silent=backfill)
+        if r["action"] == "new":
+            new_n += 1
+    return new_n
+
+
 def run(limit: int | None = None) -> dict:
     import requests
     cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -124,7 +199,7 @@ def run(limit: int | None = None) -> dict:
     batch = pace.due_companies(conn, "aiqicha", want, skip_today=True)
     started = time.strftime("%Y-%m-%d %H:%M:%S")
     now = time.strftime("%Y-%m-%d %H:%M:%S")
-    ok_n = err_n = new_signals = 0
+    ok_n = err_n = new_signals = change_n = 0
     for comp in batch:
         if pace.hit_invalid_stop("aiqicha"):
             break
@@ -154,6 +229,11 @@ def run(limit: int | None = None) -> dict:
             "pid=excluded.pid, reg_no=excluded.reg_no, updated_at=excluded.updated_at",
             (comp["id"], info["self_risk"], info["union_risk"],
              info["open_status"], info["pid"], info.get("reg_no", ""), now))
+        # 变更明细：riskBannerTotalajax.selfIntelData（2026-12-28 新增，覆盖 L18/L20/L22/L23/L27/L06/L01）
+        # 每家企业新增 1 次请求；接口不受 limitForward 配额墙限制。
+        # 幂等靠 norm_key：ref 用「变更内容+日期」，同一变更只报一次；跨天重复返回会 merged。
+        # 在 prev is None 判定之前执行：新入册企业首扫即拿到变更明细，不必等次日。
+        change_n += ingest_change_intel(conn, cfg, sess, comp, info, now)
         if prev is None:
             conn.commit()
             continue  # 首次扫描只建基线，不报
@@ -196,7 +276,7 @@ def run(limit: int | None = None) -> dict:
     conn.commit()
     conn.close()
     return {"channel": "aiqicha", "batch": len(batch), "ok": ok_n, "err": err_n,
-            "new_signals": new_signals}
+            "new_signals": new_signals, "change_intel_new": change_n}
 
 
 if __name__ == "__main__":

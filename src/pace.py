@@ -21,7 +21,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from bootstrap import get_conn  # noqa: E402
 
 CONFIG_PATH = Path(r"D:\risk-sentinel\config.json")
 

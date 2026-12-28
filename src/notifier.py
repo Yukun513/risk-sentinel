@@ -17,17 +17,14 @@ cmd.exe 会把多行文本参数拆坏（消息变"-"或身份错乱）。argv �
     notifier.log(msg)                      # 本地日志
 """
 import json
-import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import lark_cli  # noqa: E402
 
-NODE = "node"
-NODE_SCRIPT = r"C:\Users\ljadmin\AppData\Roaming\npm\node_modules\@larksuite\cli\scripts\run.js"
 LOG_DIR = Path(r"D:\risk-sentinel\logs")
-PROFILE = "sentinel"
 
 
 def log(msg: str) -> None:
@@ -38,14 +35,7 @@ def log(msg: str) -> None:
 
 
 def _run_lark(args: list[str]) -> dict:
-    cmd = [NODE, NODE_SCRIPT, *args, "--as", "bot", "--profile", PROFILE, "--json"]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=120)
-        out = (r.stdout or "").strip()
-        return json.loads(out) if out else {"ok": False, "raw_stderr": (r.stderr or "")[:500]}
-    except (subprocess.TimeoutExpired, json.JSONDecodeError) as e:
-        return {"ok": False, "error": str(e)}
+    return lark_cli.call(args, as_identity="bot", timeout=120)
 
 
 def _send(chat_key: str, chat_value: str, text: str, retry: int = 1) -> bool:
@@ -61,8 +51,7 @@ def _send(chat_key: str, chat_value: str, text: str, retry: int = 1) -> bool:
 
 def send_text(text: str, retry: int = 1) -> bool:
     """私信推送（notify_open_id，哨兵应用作用域）。"""
-    cfg = json.loads((Path(r"D:\risk-sentinel\config.json")).read_text(encoding="utf-8"))
-    return _send("--user-id", cfg["notify_open_id"], text, retry)
+    return _send("--user-id", lark_cli.load_config()["notify_open_id"], text, retry)
 
 
 def send_group(chat_id: str, text: str, retry: int = 1) -> bool:

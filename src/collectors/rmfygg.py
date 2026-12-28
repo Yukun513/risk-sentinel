@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from bootstrap import get_conn  # noqa: E402
+import notifier  # noqa: E402
 import pace  # noqa: E402
 import signal_engine  # noqa: E402
 
@@ -33,6 +34,9 @@ URL = ("https://rmfygg.court.gov.cn/web/rmfyportal/noticeinfo"
 P0_TYPES = {"破产文书", "清算公告"}
 P2_TYPES = {"起诉状副本及开庭传票", "起诉状副本、上诉状副本", "开庭传票", "送达公告",
             "公示催告"}
+# 2026-12-28 实测：法院公告网还返回「裁判文书」类公告（L19 因子），此前被白名单拦掉。
+# 独立映射到 judgment 类型（P2），与涉诉公告区分开，便于日报按类型分节。
+JUDGMENT_TYPES = {"裁判文书"}
 
 
 def _post(body: dict) -> dict:
@@ -106,8 +110,10 @@ def run(batch_limit: int | None = None) -> dict:
                 stype = "bankruptcy"
             elif nt in P2_TYPES:
                 stype = "litigation"
+            elif nt in JUDGMENT_TYPES:
+                stype = "judgment"
             else:
-                continue  # 遗失声明/行政处罚通知书等非监控类型跳过
+                continue  # 遗失声明/更正/行政处罚通知书等非监控类型跳过
             ev = signal_engine.save_evidence(
                 cfg, comp["name"], it.get("noticeCode", it.get("uuid")),
                 json.dumps(it, ensure_ascii=False))

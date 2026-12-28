@@ -16,9 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from bootstrap import get_conn  # noqa: E402
 
-CONFIG_PATH = Path(r"D:\risk-sentinel\config.json")
 HOME = "https://www.creditchina.gov.cn/"
 PROFILE = Path(r"D:\risk-sentinel\chrome-profiles\creditchina")
 
@@ -36,16 +34,12 @@ def new_page(headless: bool = True):
         viewport={"width": 1440, "height": 900},
         locale="zh-CN")
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
-    return pw, browser_or_none(ctx), ctx, page
-
-
-def browser_or_none(ctx):
-    return None  # persistent_context 无独立 browser 对象，close 用 ctx
+    return pw, ctx, page
 
 
 def discover(keyword: str = "朗基地产集团有限公司") -> dict:
     """探测：加载首页→找搜索框→提交→抓网络请求与落地页结构。"""
-    pw, browser, ctx, page = new_page(headless=False)  # 探测期用有头，肉眼可跟
+    pw, ctx, page = new_page(headless=False)  # 探测期用有头，肉眼可跟
     reqs = []
     page.on("request", lambda r: reqs.append(r.url) if ("api" in r.url or "search" in r.url or "json" in r.url) else None)
     out = {}

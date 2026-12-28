@@ -14,7 +14,6 @@
 运行：python -X utf8 daily_digest.py [--test]
 """
 import json
-import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime
@@ -22,11 +21,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from bootstrap import get_conn  # noqa: E402
+import lark_cli  # noqa: E402
 import notifier  # noqa: E402
 from signal_engine import TYPE_LABEL  # noqa: E402
 
-CONFIG_PATH = Path(r"D:\risk-sentinel\config.json")
-NODE = ["node", r"C:\Users\ljadmin\AppData\Roaming\npm\node_modules\@larksuite\cli\scripts\run.js"]
 WORK = Path(r"D:\risk-sentinel\logs")
 
 # 类型展示顺序（重的在前）
@@ -39,15 +37,11 @@ TYPE_DOC_LABEL = {**TYPE_LABEL, "bankruptcy": "破产（含申请/审查/受理�
                   "litigation": "涉诉公告（起诉/开庭/送达）"}
 
 
-def _node(args: list[str], stdin_text: str | None = None) -> dict:
-    r = subprocess.run(NODE + args, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=180,
-                       input=stdin_text)
-    out = (r.stdout or "").strip()
-    try:
-        return json.loads(out)
-    except json.JSONDecodeError:
-        return {"ok": False, "raw": out[:300] or (r.stderr or "")[:300]}
+def _node(args: list[str], as_identity: str = "user",
+          stdin_text: str | None = None, cwd: Path | None = None) -> dict:
+    """文档覆写/云备份走 user 身份（user token 靠每日任务滚动续期），卡片走 bot。"""
+    return lark_cli.run_raw(args, as_identity=as_identity,
+                            stdin_text=stdin_text, cwd=cwd)
 
 
 def collect_today(conn) -> dict:
@@ -105,17 +99,11 @@ def push_backup(cfg: dict, md: str, day: str) -> bool:
     tmp = WORK / f"daily_{day}.md"
     WORK.mkdir(parents=True, exist_ok=True)
     tmp.write_text(md, encoding="utf-8")
-    old = Path.cwd()
-    try:
-        import os
-        os.chdir(WORK)  # +import 的 --file 只收 cwd 相对路径
-        r = _node(["drive", "+import", "--file", tmp.name,
-                   "--name", f"哨兵日报-{day}",
-                   "--folder-token", cfg["backup_folder_token"],
-                   "--type", "docx",
-                   "--as", "user", "--profile", "sentinel", "--json"])
-    finally:
-        os.chdir(old)
+    # +import 的 --file 只收 cwd 相对路径
+    r = _node(["drive", "+import", "--file", tmp.name,
+               "--name", f"哨兵日报-{day}",
+               "--folder-token", cfg["backup_folder_token"],
+               "--type", "docx"], cwd=WORK)
     if r.get("ok"):
         flag.write_text(datetime.now().strftime("%H:%M"), encoding="utf-8")
     return bool(r.get("ok"))
@@ -160,14 +148,14 @@ def build_card(data: dict, cfg: dict, day: str, doc_url: str) -> tuple[dict, str
     card["elements"].append({"tag": "action", "actions": [
         {"tag": "button", "text": {"tag": "plain_text", "content": "查看今日详情"},
          "type": "primary", "url": doc_url},
-        {"tag": "button", "text": {"tag": "plain_text", "content": "哨兵清单"},
+        {"tag": "button", "text": {"tag": "plain_text", "content": "风险台账"},
          "type": "default", "url": cfg["base_url"]},
     ]})
     return card, color
 
 
 def run(test: bool = False) -> dict:
-    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg = lark_cli.load_config()
     conn = get_conn(cfg["db_path"])
     data = collect_today(conn)
     conn.close()
@@ -176,16 +164,15 @@ def run(test: bool = False) -> dict:
     md = build_doc_md(data, cfg, day)
     doc_id = cfg["daily_doc_id"]
     r_upd = _node(["docs", "+update", "--doc", doc_id, "--command", "overwrite",
-                   "--content", "-", "--doc-format", "markdown",
-                   "--as", "user", "--profile", "sentinel", "--json"], stdin_text=md)
+                   "--content", "-", "--doc-format", "markdown"], stdin_text=md)
     doc_ok = bool(r_upd.get("ok"))
     backup_ok = push_backup(cfg, md, day)
     card, color = build_card(data, cfg, day, cfg["daily_doc_url"])
     chat = cfg["notify_group_chat_id"]
     r_card = _node(["im", "+messages-send", "--chat-id", chat,
                     "--msg-type", "interactive",
-                    "--content", json.dumps(card, ensure_ascii=False),
-                    "--as", "bot", "--profile", "sentinel", "--json"])
+                    "--content", json.dumps(card, ensure_ascii=False)],
+                   as_identity="bot")
     card_ok = bool(r_card.get("ok"))
     result = {"doc": doc_ok, "backup": backup_ok, "card": card_ok,
               "color": color, "today_signals": len(data["rows"])}

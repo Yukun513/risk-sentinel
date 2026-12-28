@@ -13,21 +13,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from bootstrap import get_conn  # noqa: E402
+import lark_cli  # noqa: E402
 import notifier  # noqa: E402
 from signal_engine import TYPE_LABEL  # noqa: E402
 
-CONFIG_PATH = Path(r"D:\risk-sentinel\config.json")
-LARK_CLI = r"C:\Users\ljadmin\AppData\Roaming\npm\lark-cli.cmd"
-
-
-def lark_send_group(chat_id: str, text: str) -> bool:
-    """群推送走 notifier（node 直调，多行安全）。"""
-    import notifier
-    return notifier.send_group(chat_id, text)
-
 
 def run() -> dict:
-    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg = lark_cli.load_config()
     conn = get_conn(cfg["db_path"])
     now = datetime.now()
     week_ago = (now - timedelta(days=7)).strftime("%Y-%m-%d")
@@ -72,7 +64,7 @@ def run() -> dict:
 
     text = "\n".join(lines)
     chat = cfg.get("notify_group_chat_id")
-    ok = lark_send_group(chat, text) if chat else False
+    ok = notifier.send_group(chat, text) if chat else False
     if not ok:
         ok = notifier.send_text(text)  # 群失败→私信兜底
         if not ok:

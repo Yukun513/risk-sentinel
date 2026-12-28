@@ -20,10 +20,12 @@ CREATE TABLE IF NOT EXISTS companies (
   id INTEGER PRIMARY KEY,
   name TEXT UNIQUE NOT NULL,          -- 企业完整登记名
   credit_code TEXT,
-  tag TEXT,                           -- 自有托管/合作方/拟投
-  is_core INTEGER DEFAULT 0,          -- 核心标记（月度抽检范围）
+  tag TEXT,                           -- 主体类别（朗基系/合作方/子公司/关联项目主体/其他）
+  relation TEXT,                      -- 与我方关系（自有托管/合作/债权/担保/其他）
+  open_status TEXT,                   -- 当前存续状态（开业/存续/注销/吊销…）
+  is_core INTEGER DEFAULT 0,
   status TEXT DEFAULT 'active',       -- active/paused/removed
-  base_record_id TEXT UNIQUE,         -- 飞书 Base record_id（差量同步键）
+  base_record_id TEXT UNIQUE,         -- 台账 T1 record_id（差量同步键）
   synced_at TEXT,
   notes TEXT
 );
@@ -82,7 +84,28 @@ def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(p))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    _migrate(conn)
     return conn
+
+
+# 老库补列（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列）
+_MIGRATIONS = [
+    ("companies", "relation", "TEXT"),
+    ("companies", "open_status", "TEXT"),
+]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, col, decl in _MIGRATIONS:
+        exists = conn.execute(
+            "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?", (table, col)
+        ).fetchone()[0]
+        if not exists:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass  # 表尚未建（首次 init_db 前）
 
 
 def init_db(db_path: Path | str | None = None) -> Path:

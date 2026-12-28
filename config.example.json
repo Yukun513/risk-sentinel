@@ -1,10 +1,14 @@
 {
-  "_comment": "模板：复制为 config.json 并填入真实值。真实 config.json 已被 .gitignore 排除，严禁入库（公共安全红线，参考濒危项目 agent/README 规范）。",
-  "base_token": "飞书哨兵清单 Base 的 app_token（如 QGlQbZzw6aIseTsS21CcFNxMn7d）",
-  "base_table_id": "表 1「哨兵清单」table_id（如 tblDgdSFEoY8U3Q0）",
-  "events_table_id": "表 2「风险事件明细」table_id（运行 setup_base.py 自动生成并回写）",
-  "ops_table_id": "表 3「待核查与渠道运维」table_id（运行 setup_base.py 自动生成并回写）",
-  "base_url": "Base 完整链接",
+  "_comment": "模板：复制为 config.json 并填入真实值。数据源=合作主体风险监测台账（T1 企业总表为清单唯一人工入口）。",
+  "base_token": "合作主体风险监测台账 app_token（如 AqycbtJf6aTxe1sWVDLcKIh8nVe）",
+  "base_table_id": "T1 企业总表 table_id（清单同步源）",
+  "summary_table_id": "T2 异常总表 table_id（事件流：哨兵只追加明细行，不改外部汇总行）",
+  "daily_table_id": "T3 每日新增异常 table_id（当日增量事件流）",
+  "source_table_id": "T4 数据源表 table_id（35 因子运维参考，程序不写）",
+  "profile_table_id": "T5 基础信息 table_id（工商画像，程序不写）",
+  "verify_table_id": "T6 查询与核验记录 table_id（核验留痕，程序不写）",
+  "relation_table_id": "T8 我方关联信息 table_id（敞口/角色，程序不写）",
+  "base_url": "T1 企业总表完整链接",
   "lark_cli": "lark-cli.cmd 绝对路径（如 C:\\\\Users\\\\you\\\\AppData\\\\Roaming\\\\npm\\\\lark-cli.cmd）",
   "bot_profile": "lark-cli profile 名（如 sentinel）",
   "notify_open_id": "推送目标用户 open_id（注意：open_id 按应用隔离，须用哨兵应用签发的）",
@@ -16,17 +20,29 @@
   "pace": {
     "query_interval_sec": 20,
     "daily_batch_max": 40,
-    "channel_daily_max": { "aiqicha": 300 },
+    "channel_daily_max": {
+      "aiqicha": 300
+    },
     "stop_after_consecutive_invalid": 2,
     "rolling_cycle_days": 7
   },
   "poll": {
     "max_age_hours": 5,
-    "active_hours": [8, 20],
-    "pccz_times": ["09:30", "13:30", "17:30"],
+    "active_hours": [
+      8,
+      20
+    ],
+    "pccz_times": [
+      "09:30",
+      "13:30",
+      "17:30"
+    ],
     "rmfygg_time": "10:30"
   },
-  "weekly_push": { "weekday": "friday", "time": "17:00" },
+  "weekly_push": {
+    "weekday": "friday",
+    "time": "17:00"
+  },
   "evening_push_time": "18:00",
   "heartbeat_time": "08:30",
   "daily_doc_id": "固定日报文档 document_id",

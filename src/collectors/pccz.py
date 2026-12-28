@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from bootstrap import get_conn  # noqa: E402
+import notifier  # noqa: E402
 import pace  # noqa: E402
 import signal_engine  # noqa: E402
 
