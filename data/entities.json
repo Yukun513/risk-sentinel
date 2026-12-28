@@ -1,0 +1,312 @@
+[
+  {
+    "name": "朗基地产集团有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": true,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都朗博企业管理有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都中电投资管理有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都朗基恒兴建设集团有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": true,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都市望锦汇地产有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都朗基恒泰商业管理有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都朗淮企业管理有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都朗吉企业管理有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "陕西大江置业有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都创享朗鸿企业管理中心（有限合伙）",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都奥源投资管理有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "四川朗鸿房地产开发有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "宁波远懿昌邦投资管理合伙企业（有限合伙）",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "宁波梅山保税港区桓志企业管理咨询有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "深圳忠瑞投资发展有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "西安百益实业有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "西安百益兴东置业有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "深圳市中鼎实业有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "上海协信小镇建设发展有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆嘉源企业管理咨询有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "佛澳城置业（佛山）有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "佛澳城开发建设（佛山）有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆协信控股集团阿卡迪亚房地产开发有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆远沃房地产开发有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都达悦实业有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆朗同房地产开发有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "四川荃森实业股份有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "宁波远吉朗融投资管理合伙企业（有限合伙）",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "宁波梅山保税港区远灏企业管理咨询有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆正弘朗源置业发展有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "成都市朗源房地产开发有限公司",
+    "credit_code": "",
+    "tags": [
+      "自有托管"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  }
+]
