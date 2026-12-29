@@ -237,7 +237,7 @@ def send_report(cfg: dict, run_id: str, stats: dict, events: list[dict]) -> dict
     d = _run(
         [
             "im", "+messages-send",
-            "--user-id", fs["report_user_id"],
+            "--chat-id", fs.get("report_chat_id") or fs.get("report_user_id"),
             "--as", "user",
             "--text", text,
         ]
