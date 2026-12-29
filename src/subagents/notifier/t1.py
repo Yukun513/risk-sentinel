@@ -147,6 +147,7 @@ def plan_t1_updates(
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
     accumulate_codes: set[str] | None = None,
+    extra_stock: dict[str, dict[str, int]] | None = None,
 ) -> tuple[dict[str, dict], dict[str, list[tuple]], list[dict], set[str]]:
     """纯计算生成 T1 更新计划。
 
@@ -261,6 +262,12 @@ def plan_t1_updates(
         else:
             raise ValueError(f"未知 T1 更新模式: {mode}")
 
+        # 可选：外部显式提供的各因子当前累计/存量下界（按 max 对齐，不会把已有大值改小、也不会重复累加）
+        if extra_stock:
+            for code, sval in (extra_stock.get(ent_name) or extra_stock.get(t1_name) or {}).items():
+                if code in FACTORS and sval is not None:
+                    new_vals[code] = max(int(new_vals[code] or 0), int(sval))
+
         upd: dict = {}
         changed_factors: dict[str, int] = {}
         for code, f in FACTORS.items():
@@ -352,6 +359,7 @@ def sync_t1(
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
     accumulate_codes: set[str] | None = None,
+    extra_stock: dict[str, dict[str, int]] | None = None,
 ) -> dict:
     """读取飞书 T1，计算并（非 dry_run 时）批量更新 35 因子列与汇总列。
 
@@ -368,7 +376,7 @@ def sync_t1(
     updates, applied_by_rid, details, baseline_keys = plan_t1_updates(
         conn, recs, mode=mode, stock_policy=stock_policy, sources=sources,
         seed_existing=seed_existing, baseline_cutoff=baseline_cutoff,
-        accumulate_codes=accumulate_codes,
+        accumulate_codes=accumulate_codes, extra_stock=extra_stock,
     )
     if dry_run or not updates:
         # 首次真实同步即使没有字段变化，也记录基线哨兵（下次起只累加新入库事件）

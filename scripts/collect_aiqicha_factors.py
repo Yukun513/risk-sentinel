@@ -137,7 +137,9 @@ def main() -> int:
             if src_stat.get("status") not in ("ok", "partial"):
                 print(f"[aiqicha-factors] 采集 status={src_stat.get('status')}，本轮不写飞书，防失败污染台账")
             else:
-                fs = feishu.sync_events(conn, cfg, to="t2")
+                # 只同步本轮新入库的事件（orchestrator 返回的 events 即本轮新插入项），绝不全局冲刷历史未同步积压
+                run_norm_keys = {ev["norm_key"] for ev in (r.get("events") or []) if ev.get("norm_key")}
+                fs = feishu.sync_events(conn, cfg, to="t2", only_norm_keys=run_norm_keys)
                 summary["t2_created"] = fs.get("created") or 0
                 print(f"feishu sync -> t2: created={fs.get('created')} deduped={fs.get('deduped', 0)}")
                 if not args.no_t1:

@@ -404,17 +404,27 @@ def fetch_t2_case_index(cfg: dict) -> dict[tuple[str, str, str], str]:
     return idx
 
 
-def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2") -> dict:
+def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2",
+                only_norm_keys: list[str] | set[str] | None = None) -> dict:
     """把未同步事件写入台账。
 
     to='t2'（默认）：写 T2 异常总表明细行（二级用短名；写前按案号与现网已有明细跨源去重）。
     to='t3'：写 T3 每日新增异常表（仅显式 --table t3 时使用；日常 T3 由 daily_diff.py 每日汇总维护）。
+    only_norm_keys：显式传入时只同步这些 norm_key（用于限定本轮新事件，绝不连带冲刷本地历史积压事件）；
+                   传空集合表示本轮无新事件，立即返回不执行任何写入；默认 None 保持原有行为。
     """
     table = (cfg["feishu"].get("tables") or {}).get(to)
     if not table:
         raise LarkError(f"未配置 tables.{to}")
 
-    rows = unsynced_events(conn, limit, table_id=table)
+    if only_norm_keys is not None:
+        key_set = {k for k in only_norm_keys if k}
+        if not key_set:
+            return {"ok": True, "created": 0, "deduped": 0, "table": to}
+        rows = [r for r in unsynced_events(conn, max(limit, len(key_set) * 5), table_id=table)
+                if r["norm_key"] in key_set][:limit]
+    else:
+        rows = unsynced_events(conn, limit, table_id=table)
     if not rows:
         return {"ok": True, "created": 0, "deduped": 0, "table": to}
 

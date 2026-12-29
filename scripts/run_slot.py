@@ -99,6 +99,8 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
             ("supplement", _py("run_supplement.py", "--sources",
                                "tyc_detail,tyc_basic,aiqicha_detail,rmfygg,pccz", "--delay", "8", *common)),
             ("sync_t3", _py("sync_t3_to_t2.py", *common)),
+            # 24 个自动源因子统一对齐 T1（17/18 及 19/20/21/22/23/25/27 存量 max + pccz 26 增量累加）
+            ("sync_t1_auto", _py("sync_t1_auto.py", "--feishu", *common)),
             ("daily_card", _py("daily_card.py", *common)),
         ]
     if slot == "report":
