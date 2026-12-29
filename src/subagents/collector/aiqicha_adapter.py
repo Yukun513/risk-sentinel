@@ -164,8 +164,20 @@ def make_session(profile: Path):
     return sess
 
 
-def search_company(sess, name: str) -> dict[str, Any] | None:
-    """搜索并精确匹配企业（按名称精确匹配；若传信用代码则按 regNo 精确匹配）。"""
+def _pack_search_ent(ent: dict, logged_in) -> dict[str, Any]:
+    risk = ent.get("risk") or {}
+    return {
+        "pid": ent.get("pid", ""),
+        "self_risk": risk.get("selfRiskTotal"),
+        "union_risk": risk.get("unionRiskTotal"),
+        "open_status": ent.get("openStatus", ""),
+        "reg_no": ent.get("regNo", ""),
+        "logged_in": logged_in,
+    }
+
+
+def search_company(sess, name: str, expected_cc: str = "") -> dict[str, Any] | None:
+    """搜索并精确匹配企业。存在同名企业时优先选 regNo == expected_cc 的主体，防串到已注销同名公司。"""
     r = sess.get(f"{SITE}/s?q=" + urllib.parse.quote(name), timeout=25)
     h = r.text
     marker = "window.pageData = "
@@ -177,20 +189,17 @@ def search_company(sess, name: str) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001
         return None
     rl = (d.get("result") or {}).get("resultList") or []
+    logged_in = d.get("isLogin")
+    if expected_cc:
+        for ent in rl:
+            if (ent.get("regNo") or "") == expected_cc:
+                return _pack_search_ent(ent, logged_in)
     for ent in rl:
         title = (ent.get("titleName") or "").replace("<em>", "").replace("</em>", "")
         if title == name or (ent.get("regNo") and ent.get("regNo") == name):
-            risk = ent.get("risk") or {}
-            return {
-                "pid": ent.get("pid", ""),
-                "self_risk": risk.get("selfRiskTotal"),
-                "union_risk": risk.get("unionRiskTotal"),
-                "open_status": ent.get("openStatus", ""),
-                "reg_no": ent.get("regNo", ""),
-                "logged_in": d.get("isLogin"),
-            }
+            return _pack_search_ent(ent, logged_in)
     return {"pid": "", "self_risk": None, "union_risk": None,
-            "open_status": "", "reg_no": "", "logged_in": d.get("isLogin")}
+            "open_status": "", "reg_no": "", "logged_in": logged_in}
 
 
 def _fetch_compdata(sess, path: str, pid: str, params: dict | None = None, need_sign: bool = True) -> dict:
@@ -412,7 +421,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
 
         try:
             pace.wait("aiqicha")
-            info = search_company(sess, name)
+            info = search_company(sess, name, expected_cc=expected_cc)
             if (info is None or not info.get("pid")) and expected_cc and expected_cc != name:
                 _nap()
                 info = search_company(sess, expected_cc)

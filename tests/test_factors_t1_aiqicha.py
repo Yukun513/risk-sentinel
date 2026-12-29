@@ -410,3 +410,19 @@ class TestCliT1Wiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSearchDuplicateNames(unittest.TestCase):
+    def test_prefers_matching_credit_code_over_first_same_name(self):
+        import json as _json
+        from unittest import mock as _mock
+        pd = {"result": {"resultList": [
+            {"titleName": "<em>陕西大江置业有限公司</em>", "regNo": "OLD_CC", "pid": "p_old", "openStatus": "注销", "risk": {"selfRiskTotal": 2}},
+            {"titleName": "<em>陕西大江置业有限公司</em>", "regNo": "91610112MAKLRY280U", "pid": "p_right", "openStatus": "开业", "risk": {"selfRiskTotal": 0}},
+        ]}, "isLogin": 1}
+        html = "<script>window.pageData = " + _json.dumps(pd) + ";</script>"
+        sess = _mock.Mock()
+        sess.get.return_value = _mock.Mock(text=html)
+        got = aiqicha_adapter.search_company(sess, "陕西大江置业有限公司", expected_cc="91610112MAKLRY280U")
+        self.assertEqual(got["pid"], "p_right")
+        self.assertEqual(got["open_status"], "开业")
