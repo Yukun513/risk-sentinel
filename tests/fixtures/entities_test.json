@@ -1,0 +1,82 @@
+[
+  {
+    "name": "四川仙林农业发展有限公司",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "四川联茂机械制造有限公司",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "四川禾邦阳光制药股份有限公司",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "四川汇津现代物流股份有限公司",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "国电四川民和水电投资有限公司",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆巨源不锈钢制品有限公司",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": true,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆润田企业管理有限公司",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  },
+  {
+    "name": "重庆渝擎科商业管理合伙企业（有限合伙）",
+    "credit_code": "",
+    "tags": [
+      "测试"
+    ],
+    "is_core": false,
+    "status": "active",
+    "aliases": []
+  }
+]

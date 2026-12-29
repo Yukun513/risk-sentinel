@@ -1,0 +1,51 @@
+{
+  "db_path": "data/risk_monitor.db",
+  "evidence_dir": "data/evidence",
+  "raw_dir": "data/raw",
+  "watchlist_path": "data/entities.json",
+  "sources": {
+    "bankruptcy_db": "data/source/bankruptcy.db",
+    "auction_db": "data/source/ali_assets.db",
+    "aiqicha_profile": "chrome-profiles/aiqicha"
+  },
+  "since_days": 400,
+  "dry_run": true,
+  "pace": {
+    "query_interval_sec": 20,
+    "stop_after_consecutive_invalid": 2,
+    "daily_limit": 60
+  },
+  "levels": {
+    "p0_keywords": [
+      "受理",
+      "宣告破产",
+      "重整",
+      "和解",
+      "清算",
+      "债权申报",
+      "管理人",
+      "破产申请"
+    ],
+    "p1_keywords": [
+      "终结",
+      "分配",
+      "拍卖",
+      "处置"
+    ]
+  },
+  "feishu": {
+    "base_token": "<YOUR_BASE_TOKEN>",
+    "base_url": "https://your-tenant.feishu.cn/base/<YOUR_BASE_TOKEN>",
+    "tables": {
+      "t1": "<T1_TABLE_ID>",
+      "t2": "<T2_TABLE_ID>",
+      "t3": "<T3_TABLE_ID>",
+      "t4": "<T4_TABLE_ID>",
+      "t5": "<T5_TABLE_ID>",
+      "t6": "<T6_TABLE_ID>",
+      "t7": ""
+    },
+    "identity": "user",
+    "report_user_id": "<FEISHU_USER_OPEN_ID>"
+  }
+}

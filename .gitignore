@@ -1,27 +1,29 @@
-# --- 运行时数据（绝对不入库） ---
-data/
-logs/
-chrome-profiles/
-*.db
-*.db-wal
-*.db-shm
-*.xlsx
-*.md.tmp
-
-# --- 真实运行配置（含 Base token / open_id，不入库；模板见 config.example.json） ---
-config.json
-
-# --- Python ---
+.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+.tmp*
+config/runtime.json
+config/feishu_base.json
+tests/fixtures/runtime_test.json
+data/*.db
+data/*.db-*
+data/coverage_raw.json
+data/snapshots/
+data/evidence*/
+data/raw*/
+data/_lark_tmp/
+data/source/
+# 真实监测名单（含合作/托管关系，本机保留但不入公开仓库；模板见 data/entities.example.json）
+data/entities.json
+data/*.ndjson
+data/t3_*.json
+data/collect*.log
+data/daily_run.log
+logs/
 
-# --- 临时/探测 ---
-probe_*
-*.tmp
+# --- 浏览器登录态（97M，含各站 cookie，绝对不入库）---
+chrome-profiles/
 
-# --- 参考仓库研究（本地克隆，不入库） ---
-research/
-
-# --- 本地工作记忆（含 base_token 等运行标识，不入库） ---
+# --- 本地工作记忆（含 base_token / 表 ID 等运行标识）---
 .workbuddy/

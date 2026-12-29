@@ -1,0 +1,449 @@
+# -*- coding: utf-8 -*-
+"""飞书台账写入（对齐 2026-12-28 现网结构）。
+
+三张表的分工：
+- T2 异常总表（23 列）：实质事件明细行。只追加，不覆盖外部「汇总行」。
+- T3 每日新增异常表（14 列）：每日新增留痕，按天聚合。
+- T6 数据源表（15 列）：单次查询留痕（哪个源、哪家企业、查到没、结论来源）。
+
+写入口径铁律：
+1. 只写台账现网存在的列。飞书对多余字段报错、对缺失列静默不写——必须先确认列存在。
+2. select 字段只喂选项内的值，否则整条记录被拒。
+3. T3 无「信用」一级选项，写 T3 时降级为「其他」。
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+from src.common.timeutil import now_iso
+from src.subagents.normalizer.events import (
+    SOURCE_LABEL,
+    SOURCE_TIER,
+    T3_LEVEL_FALLBACK,
+)
+
+# ---- 现网字段白名单（2026-12-28 +field-list 实测）----
+T2_FIELDS = {
+    "事件ID", "企业名称", "统一社会信用代码", "主体类别", "与我方关系", "当前存续状态",
+    "事件日期", "事件一级", "事件二级", "事件摘要", "变动前", "变动后", "严重度",
+    "案号/文号", "法院/机关", "涉及金额", "对我方影响", "建议动作", "处置状态",
+    "原文链接", "关联项目/资产包", "责任跟进人", "备注",
+}
+T3_FIELDS = {
+    "日期", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
+    "变动前", "变动后", "严重度", "对我方影响", "建议动作", "处置状态",
+    "备注", "原文链接",
+}
+T6_FIELDS = {
+    "记录ID", "查询时间", "数据源", "企业名称", "值/摘要", "原文链接", "来源层级",
+    "查询结果", "风控状态", "标签", "冲突类型", "是否与官方一致", "最终采信",
+    "结论来源", "备注",
+}
+
+# T2/T3 共有的事件一级选项；T3 少一个「信用」
+EVENT_CATEGORIES = ("破产", "股权变更", "司法执行", "主体资格", "税务", "信用", "担保抵押", "其他")
+T3_CATEGORIES = tuple(c for c in EVENT_CATEGORIES if c not in T3_LEVEL_FALLBACK)
+
+SEVERITIES = ("P0", "P1", "P2", "P3")
+DISPOSAL = ("待确认", "已确认", "忽略", "转处置", "已处置", "已闭环")
+QUERY_RESULT = ("有", "无", "未查成", "未覆盖")
+RISK_STATE = ("正常", "验证码", "限频", "封禁")
+CONSISTENCY = ("一致", "不一致", "无法比对", "不适用")
+CONFLICT = ("无", "官方未同步", "口径不同", "数据错误", "时点差异")
+ADOPT = ("是", "否", "暂定")
+CONCLUSION_SOURCE = ("官方", "商业共识", "人工", "暂定")
+
+# 事件二级 → 对我方影响 / 建议动作（按影响机理归类，非按来源）
+ADVICE_BY_SUBCATEGORY = {
+    "破产受理": ("可能触发债权申报，受偿顺序生变", "核实案号、法院与债权申报截止日"),
+    "破产申请审查": ("破产程序可能启动，受偿预期下降", "核实申请人与受理进展"),
+    "破产宣告": ("进入破产清算，债权按顺序受偿", "核实管理人并申报债权"),
+    "重整": ("进入重整程序，债务重组方案待定", "核实重整计划与表决安排"),
+    "清算": ("进入清算，资产将被处置分配", "核实清算组与财产清单"),
+    "债权申报公告": ("债权申报期限开始计算", "在截止日前完成债权申报"),
+    "管理人指定": ("管理人接管，需对接债权确认", "联系管理人确认债权金额"),
+    "破产终结": ("破产程序终结，未受偿部分可能灭失", "核实终结裁定与分配结果"),
+    "破产财产处置": ("破产财产变现影响受偿金额", "跟踪拍卖/变卖成交与分配方案"),
+    "存续状态变更": ("主体资格变化，影响追索与送达对象", "核实登记状态并调整追索方案"),
+    "开庭公告": ("诉讼进程推进，可能存在败诉赔付风险", "跟踪开庭时间与判决结果"),
+    "立案信息": ("新增诉讼，或有负债上升", "核实案由、标的与保全情况"),
+    "裁判文书": ("裁判结果确定，或有负债转为实定债务", "核实判项、履行期限与上诉状态"),
+    "送达公告": ("被告可能失联，影响送达与执行", "核查实际经营地并评估财产线索"),
+    "公示催告": ("票据/权利状态存在争议", "核实票据权利与申报期限"),
+    "被执行人": ("进入强制执行，可执行财产可能被查控", "核实执行标的、财产查控与和解可能"),
+    "司法拍卖": ("资产进入司法处置，偿债基础被压缩", "核实拍卖标的、评估价与顺位"),
+    "诉讼公告": ("涉诉事项新增，需跟踪进展", "核实案由与标的金额"),
+    "股权司法拍卖": ("股权可能易主，控制权稳定性下降", "核实拍卖标的与竞买人"),
+    "司法拍卖上拍": ("核心资产可能被处置，影响偿债基础", "核实拍卖标的、评估价与顺位"),
+    "司法拍卖二拍": ("资产降价再拍，回收率下降", "核实降价幅度与成交风险"),
+    "司法拍卖流拍": ("资产变现受阻，回收周期拉长", "评估以物抵债可行性"),
+    "司法变卖": ("资产进入变卖，处置速度快", "核实变卖价与竞买情况"),
+    "风险总量变动": ("商业平台风险计数变动，明细需人工核", "登录平台核查新增风险明细"),
+}
+DEFAULT_ADVICE = ("待补我方关系后判断", "核实明细并评估对我方债权/担保/项目的影响")
+
+SENTINEL_NOTE = "哨兵自动写入"
+
+
+class LarkError(RuntimeError):
+    pass
+
+
+def _exe_cmd() -> list[str]:
+    """node 直调 run.js，避免 .cmd shim 拆坏多行参数。"""
+    node = shutil.which("node") or "node"
+    run_js = (
+        Path.home() / "AppData" / "Roaming" / "npm" / "node_modules"
+        / "@larksuite" / "cli" / "scripts" / "run.js"
+    )
+    if run_js.exists():
+        return [node, str(run_js)]
+    return [shutil.which("lark-cli.cmd") or "lark-cli.cmd"]
+
+
+def _run(args: list[str], cwd: str | None = None) -> dict:
+    p = subprocess.run(
+        [*_exe_cmd(), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=cwd,
+    )
+    out = (p.stdout or "").strip()
+    try:
+        d = json.loads(out)
+    except Exception as e:
+        raise LarkError(f"lark-cli 返回非 JSON: {out[:300]} stderr={p.stderr[:300]}") from e
+    if not d.get("ok"):
+        raise LarkError(f"lark-cli 失败: {d.get('error')}")
+    return d
+
+
+def _batch_create(cfg: dict, table_key: str, records: list[dict]) -> list[str]:
+    """批量建记录。--json 只收 cwd 相对路径，故写临时文件后切 cwd 调用。"""
+    fs = cfg["feishu"]
+    table = (fs.get("tables") or {}).get(table_key)
+    if not table:
+        raise LarkError(f"未配置 tables.{table_key}")
+    work = Path(cfg["raw_dir"]).parent / "_lark_tmp"
+    work.mkdir(parents=True, exist_ok=True)
+    tmp = work / f"{table_key}_{now_iso().replace(':', '').replace(' ', '_')}.json"
+    tmp.write_text(json.dumps({"create_records": records}, ensure_ascii=False), encoding="utf-8")
+    try:
+        d = _run(
+            [
+                "base", "+record-batch-create",
+                "--base-token", fs["base_token"],
+                "--table-id", table,
+                "--as", fs.get("identity", "user"),
+                "--json", f"@{tmp.name}",
+            ],
+            cwd=str(work),
+        )
+    finally:
+        tmp.unlink(missing_ok=True)
+    ids = (d.get("data") or {}).get("record_id_list") or []
+    if len(ids) != len(records):
+        raise LarkError(f"创建条数不一致: sent={len(records)} got={len(ids)}")
+    return ids
+
+
+def _clean(rec: dict, allowed: set[str]) -> dict:
+    """只保留白名单列，并丢弃 None / 空串（空串会覆盖已有值或触发类型错）。"""
+    out = {}
+    for k, v in rec.items():
+        if k not in allowed:
+            continue
+        if v is None or v == "":
+            continue
+        out[k] = v
+    return out
+
+
+def _dt(s: str) -> str:
+    """datetime 列要求 'YYYY-MM-DD HH:MM'。仅有日期时补 00:00。"""
+    if not s:
+        return ""
+    s = str(s)
+    if len(s) >= 16 and "T" in s:
+        return s[:16].replace("T", " ")
+    if len(s) >= 16:
+        return s[:16]
+    if len(s) == 10:
+        return f"{s} 00:00"
+    return ""
+
+
+def _advice(ev: dict) -> tuple[str, str]:
+    return ADVICE_BY_SUBCATEGORY.get(ev["subcategory"], DEFAULT_ADVICE)
+
+
+def _t3_category(cat: str) -> str:
+    return T3_LEVEL_FALLBACK.get(cat, cat)
+
+
+# ---------------- T2 异常总表 ----------------
+
+def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
+    """事件 → T2 记录（明细行）。外部「汇总行」不重算、不覆盖。"""
+    ent = ent or {}
+    impact, action = _advice(ev)
+    extra = (ev.get("detail") or {}).get("extra") or {}
+    rec = {
+        "企业名称": ev["entity_name"],
+        "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
+        "主体类别": ent.get("category") or "",
+        "与我方关系": ent.get("relation") or "",
+        "当前存续状态": ent.get("open_status") or "",
+        "事件日期": _dt(ev.get("occur_date") or ""),
+        "事件一级": ev["category"],
+        "事件二级": ev["subcategory"],
+        "事件摘要": ev.get("title") or ev["subcategory"],
+        "变动前": str(extra.get("before") or ""),
+        "变动后": str(extra.get("after") or ""),
+        "严重度": ev["level"],
+        "案号/文号": ev.get("case_no") or "",
+        "法院/机关": ev.get("court") or "",
+        "对我方影响": impact,
+        "建议动作": action,
+        "处置状态": "待确认",
+        "原文链接": ev.get("source_url") or "",
+        "备注": f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}",
+    }
+    if ev.get("amount") is not None:
+        rec["涉及金额"] = float(ev["amount"])
+    return _clean(rec, T2_FIELDS)
+
+
+# ---------------- T3 每日新增异常表 ----------------
+
+def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
+    ent = ent or {}
+    impact, action = _advice(ev)
+    extra = (ev.get("detail") or {}).get("extra") or {}
+    rec = {
+        "日期": _dt(now_iso()),
+        "企业名称": ev["entity_name"],
+        "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
+        "事件一级": _t3_category(ev["category"]),
+        "事件二级": ev["subcategory"],
+        "事件摘要": ev.get("title") or ev["subcategory"],
+        "变动前": str(extra.get("before") or ""),
+        "变动后": str(extra.get("after") or ""),
+        "严重度": ev["level"] if ev["level"] in SEVERITIES else "P2",
+        "对我方影响": impact,
+        "建议动作": action,
+        "处置状态": "待确认",
+        "原文链接": ev.get("source_url") or "",
+        "备注": f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}",
+    }
+    return _clean(rec, T3_FIELDS)
+
+
+# ---------------- T6 数据源表 ----------------
+
+def stat_to_t6(source: str, stat: dict, at: str, entities: int) -> dict:
+    """单源单次采集 → T6 一行查询留痕。"""
+    status = stat.get("status") or "ok"
+    items = int(stat.get("items") or 0)
+    err = str(stat.get("error") or "")
+    rec = {
+        "查询时间": _dt(at),
+        "数据源": SOURCE_LABEL.get(source, source),
+        "企业名称": f"{entities} 家（{source} 逐企业查询）",
+        "来源层级": SOURCE_TIER.get(source, "人工核验"),
+        "标签": "例行采集",
+        "结论来源": "官方" if SOURCE_TIER.get(source, "").startswith("L1") else "商业共识",
+        "备注": f"{SENTINEL_NOTE}｜status={status}",
+    }
+    if status == "failed":
+        rec.update({
+            "值/摘要": f"本轮未查成（0 条采集，不代表无风险）" + (f"；错误：{err}" if err else ""),
+            "查询结果": "未查成",
+            "最终采信": "否",
+            "是否与官方一致": "无法比对",
+        })
+        # 风控状态指渠道反爬状态：能从错误文本判断才写，避免谎报「正常」
+        for kw, label in (("验证码", "验证码"), ("滑块", "验证码"), ("429", "限频"),
+                          ("限频", "限频"), ("封禁", "封禁"), ("拦截", "封禁")):
+            if kw in err:
+                rec["风控状态"] = label
+                break
+    elif items > 0:
+        rec.update({
+            "值/摘要": (
+                f"采集 {items} 条，命中主体 {int(stat.get('matched') or 0)} 条，"
+                f"新增事件 {int(stat.get('new_events') or 0)} 条"
+            ),
+            "查询结果": "有",
+            "风控状态": "正常",
+            "最终采信": "是",
+            "是否与官方一致": "一致",
+            "冲突类型": "无",
+        })
+    else:
+        rec.update({
+            "值/摘要": (
+                f"采集 0 条（仅本次返回数量，不代表主体无风险），"
+                f"命中主体 0 条，新增事件 0 条"
+                + (f"；部分异常：{err}" if err else "")
+            ),
+            "查询结果": "无",
+            "风控状态": "正常",
+            "最终采信": "暂定",
+            "是否与官方一致": "不适用",
+            "冲突类型": "无",
+        })
+    return _clean(rec, T6_FIELDS)
+
+
+# ---------------- 对外入口 ----------------
+
+def unsynced_events(conn, limit: int = 200, table_id: str | None = None) -> list[dict]:
+    """未同步到指定目标表的事件。同一事件可分别同步到 T2 和 T3。"""
+    if table_id:
+        rows = conn.execute(
+            """SELECT e.* FROM events e
+               LEFT JOIN feishu_sync f ON f.norm_key = e.norm_key AND f.table_name = ?
+               WHERE f.norm_key IS NULL
+               ORDER BY e.created_at ASC LIMIT ?""",
+            (table_id, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT e.* FROM events e
+               LEFT JOIN feishu_sync f ON f.norm_key = e.norm_key
+               WHERE f.norm_key IS NULL
+               ORDER BY e.created_at ASC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _row_to_event(r: dict) -> dict:
+    """events 表行 → 事件 dict（含 detail 反序列化）。"""
+    ev = dict(r)
+    try:
+        ev["detail"] = json.loads(ev.get("detail_json") or "{}")
+    except Exception:  # noqa: BLE001
+        ev["detail"] = {}
+    return ev
+
+
+def _entity_map(conn) -> dict[str, dict]:
+    out = {}
+    for row in conn.execute("SELECT * FROM entities"):
+        d = dict(row)
+        out[d["name"]] = d
+    return out
+
+
+def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2") -> dict:
+    """把未同步事件写入台账。
+
+    to='t2'（默认）：写 T2 异常总表明细行，是主通道。
+    to='t3'：写 T3 每日新增异常表，按天留痕。
+    """
+    table = (cfg["feishu"].get("tables") or {}).get(to)
+    if not table:
+        raise LarkError(f"未配置 tables.{to}")
+
+    rows = unsynced_events(conn, limit, table_id=table)
+    if not rows:
+        return {"ok": True, "created": 0, "table": to}
+
+    emap = _entity_map(conn)
+    created = 0
+    for i in range(0, len(rows), 100):
+        chunk = [_row_to_event(r) for r in rows[i : i + 100]]
+        recs = [
+            event_to_t2(ev, emap.get(ev["entity_name"]))
+            if to == "t2"
+            else event_to_t3(ev, emap.get(ev["entity_name"]))
+            for ev in chunk
+        ]
+        recs = [r for r in recs if r]
+        if not recs:
+            continue
+        ids = _batch_create(cfg, to, recs)
+        for r, rid in zip(chunk, ids):
+            conn.execute(
+                """INSERT OR REPLACE INTO feishu_sync(norm_key, record_id, table_name, synced_at)
+                   VALUES(?,?,?,?)""",
+                (r["norm_key"], rid, table, now_iso()),
+            )
+            created += 1
+        conn.commit()
+    return {"ok": True, "created": created, "table": to}
+
+
+def log_collect(conn, cfg: dict, run_id: str, stats: dict, started: str, ended: str,
+                entities: int = 0) -> dict:
+    """每次采集按源写 T6 查询留痕。"""
+    recs = [stat_to_t6(name, s, ended, entities) for name, s in stats.items()]
+    recs = [r for r in recs if r]
+    if not recs:
+        return {"ok": True, "created": 0}
+    ids = _batch_create(cfg, "t6", recs)
+    return {"ok": True, "created": len(ids)}
+
+
+def send_report(cfg: dict, run_id: str, stats: dict, events: list[dict]) -> dict:
+    """发一条运行摘要到指定用户；T7 未配置时跳过（不阻断主流程）。"""
+    fs = cfg["feishu"]
+    by_level: dict[str, int] = {}
+    for e in events:
+        by_level[e["level"]] = by_level.get(e["level"], 0) + 1
+    lines = [
+        f"合作主体风险监测 · 运行摘要（{run_id}）",
+        f"主体 {cfg.get('_entities', '?')} 家｜本轮事件 {len(events)} 条"
+        f"｜P0 {by_level.get('P0', 0)} / P1 {by_level.get('P1', 0)} / P2 {by_level.get('P2', 0)}",
+    ]
+    for name, s in stats.items():
+        lines.append(
+            f"- {SOURCE_LABEL.get(name, name)}：采集 {s.get('items', 0)}，"
+            f"命中 {s.get('matched', 0)}，新增 {s.get('new_events', 0)}"
+            + (f"，错误 {s.get('error')}" if s.get("error") else "")
+        )
+    for e in events[:5]:
+        lines.append(f"· {e['level']} {e['entity_name']}｜{e['subcategory']}｜{e.get('occur_date')}")
+    if fs.get("base_url"):
+        lines.append(f"台账：{fs['base_url']}")
+    text = "\n".join(lines)
+
+    d = _run(
+        [
+            "im", "+messages-send",
+            "--user-id", fs["report_user_id"],
+            "--as", "user",
+            "--text", text,
+        ]
+    )
+    msg_id = (d.get("data") or {}).get("message_id", "")
+
+    t7 = (fs.get("tables") or {}).get("t7")
+    if not t7:
+        return {"message_id": msg_id, "text": text, "t7": "skipped: 未配置 tables.t7"}
+
+    rec = {
+        "日期": _dt(now_iso()),
+        "推送类型": "每日汇总",
+        "群/接收人": fs.get("report_user_id", ""),
+        "P0": by_level.get("P0", 0),
+        "P1": by_level.get("P1", 0),
+        "P2": by_level.get("P2", 0),
+        "P3": by_level.get("P3", 0),
+        "涉及主体数": len({e["entity_name"] for e in events}),
+        "发送状态": "成功",
+        "消息ID": msg_id,
+        "备注": run_id,
+    }
+    try:
+        _batch_create(cfg, "t7", [rec])
+    except LarkError as e:
+        return {"message_id": msg_id, "text": text, "t7": f"failed: {e}"}
+    return {"message_id": msg_id, "text": text, "t7": "ok"}
