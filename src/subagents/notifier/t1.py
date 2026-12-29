@@ -3,8 +3,9 @@
 
 设计原则（保护现网存量基数）：
 - T1 现网 35 个数字列来自早期天眼查汇总行导入（如朗基地产异常总条数=149），不能被在线源局部计数直接清空。
-- accumulate（默认）：
-  * 非存量因子：把本地 events 中「尚未计入 T1」的新增事件条数加到 T1 现有格子上；
+- accumulate（默认，白名单安全累加）：
+  * 非存量因子：默认只累加 DEFAULT_ACCUMULATE_CODES（01–10 工商基线后增量），避免把 rmfygg 公告事件加到天眼查 17/18/19 等基数上造成重复；
+    可通过 accumulate_codes / --t1-accumulate-codes 显式指定允许累加的列；
     用 SQLite t1_applied(norm_key) 记录已计入事件，重跑绝不重复累加。
   * 存量因子（11 经营异常 / 24 股权冻结 / 28 股权出质 / 32 对外投资）：
     读取爱企查适配器写入的 aqc_factor_base.stock_total，按 stock_policy 更新：
@@ -27,6 +28,7 @@ from pathlib import Path
 
 from src.common.timeutil import now_iso
 from src.subagents.normalizer.factors import (
+    DEFAULT_ACCUMULATE_CODES,
     FACTORS,
     STOCK_FACTOR_CODES,
     parse_factor,
@@ -144,6 +146,7 @@ def plan_t1_updates(
     local_entities: list[dict] | None = None,
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
+    accumulate_codes: set[str] | None = None,
 ) -> tuple[dict[str, dict], dict[str, list[tuple]], list[dict], set[str]]:
     """纯计算生成 T1 更新计划。
 
@@ -216,10 +219,13 @@ def plan_t1_updates(
         new_vals = dict(cur_vals)
         ent_events = events_by_name.get(ent_name, []) or events_by_name.get(t1_name, [])
 
-        # 本轮新计入的累加事件（非存量因子、属于本轮覆盖因子、且未在 t1_applied 中）
+        # 本轮新计入的累加事件（非存量因子、在允许累加白名单内、属于本轮覆盖因子、且未在 t1_applied 中）
+        # 不在白名单的非存量事件（如 rmfygg 17/18/19）不累加到天眼查基数上，也不标记为已累加。
+        allowed_acc = set(DEFAULT_ACCUMULATE_CODES) if accumulate_codes is None else set(accumulate_codes)
         pending_acc = [
             r for r in ent_events
             if r["_factor_code"] not in STOCK_FACTOR_CODES
+            and r["_factor_code"] in allowed_acc
             and r["norm_key"] not in applied_keys
             and (sources is None or r["_factor_code"] in covered_codes)
         ]
@@ -271,7 +277,8 @@ def plan_t1_updates(
             upd["异常总条数"] = abn_total
 
         best_rank = _LEVEL_RANK.get(str(_one(fields.get("当前最高风险")) or ""), 0)
-        for r in ent_events:
+        # 风险等级只跟随实际计入 T1 的事件，避免未累加的公告事件把 T1 风险等级拉高
+        for r in (pending_acc if mode == "accumulate" else ent_events):
             best_rank = max(best_rank, _LEVEL_RANK.get(r.get("level") or "", 0))
         best_level = _RANK_LEVEL.get(best_rank, "无")
         if best_level != (_one(fields.get("当前最高风险")) or ""):
@@ -344,6 +351,7 @@ def sync_t1(
     records: list[dict] | None = None,
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
+    accumulate_codes: set[str] | None = None,
 ) -> dict:
     """读取飞书 T1，计算并（非 dry_run 时）批量更新 35 因子列与汇总列。
 
@@ -360,6 +368,7 @@ def sync_t1(
     updates, applied_by_rid, details, baseline_keys = plan_t1_updates(
         conn, recs, mode=mode, stock_policy=stock_policy, sources=sources,
         seed_existing=seed_existing, baseline_cutoff=baseline_cutoff,
+        accumulate_codes=accumulate_codes,
     )
     if dry_run or not updates:
         # 首次真实同步即使没有字段变化，也记录基线哨兵（下次起只累加新入库事件）

@@ -13,9 +13,26 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+RAW = None
+
+import sys
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
 from common_cfg import settings
 
-RAW = None
+
+ROLE = {"受益所有人", "实际控制人", "控股股东", "法定代表人", "大股东", "最终受益人", "疑似实际控制人"}
+
+
+def clean_sh_name(x):
+    toks = [t for t in (x or "").split() if t]
+    comp = [t for t in toks if any(k in t for k in ("公司", "企业", "合伙"))]
+    if comp:
+        return max(comp, key=len)
+    names = [t for t in toks if len(t) in (2, 3, 4) and all("\u4e00" <= ch <= "\u9fff" for ch in t) and t not in ROLE and "天眼" not in t and "风险" not in t]
+    if names:
+        return max(names, key=len)
+    return toks[0] if toks else ""
 
 
 def parse_basic(text: str) -> dict:
@@ -48,8 +65,8 @@ def main():
     ap.add_argument("--cdp", default=None)
     args = ap.parse_args()
     st = settings(args.config)
-    RAW = st["raw_path"]
-    raw = json.loads(RAW.read_text(encoding="utf-8"))
+    raw_path = st["raw_path"]
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
     pw = sync_playwright().start()
     b = pw.chromium.connect_over_cdp(args.cdp or st["cdp_url"])
     ctx = b.contexts[0]
@@ -90,7 +107,7 @@ def main():
                     )
                     for r in rows[:10]:
                         if len(r) >= 4:
-                            sh.append({"name": r[1], "ratio": r[2], "capital": r[3]})
+                            sh.append({"name": clean_sh_name(r[1]), "ratio": r[2], "capital": r[3]})
                 except Exception:
                     pass
                 basic["shareholders"] = sh
@@ -100,7 +117,7 @@ def main():
             n += 1
         except Exception as e:  # noqa: BLE001
             rec["tyc_basic"] = {"error": str(e)[:150]}
-        RAW.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        raw_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[{n}] {name} done", flush=True)
         time.sleep(random.uniform(7, 11))
     page.close()

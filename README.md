@@ -2,7 +2,7 @@
 
 按《合作主体工商与司法风险监测 Agent PRD v1.2》实现的监测流水线。当前已接通**在线采集三源**（破产重整案件信息网 / 人民法院公告网 / 爱企查），事件二级统一对齐 T1 企业总表的 **35 个风险因子**；`--feishu` 写入 **T2 异常总表（事件明细）+ T1 企业总表（35 个因子列与汇总列）+ T6 查询留痕**。
 
-> 代码基线：朱紫怡 `cashcan-capital/risk-monitor`（2026-12-28 覆盖导入）。
+> 代码基线：朱紫怡 `cashcan-capital/risk-monitor`（`6fdad9c`，2026-12-29）。
 > 在线采集器移植自哨兵已验证实现，改造为 `RawItem` 契约下的纯适配器。
 
 飞书台账：https://vzyjg03bu3.feishu.cn/base/AqycbtJf6aTxe1sWVDLcKIh8nVe
@@ -139,33 +139,40 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
 | T3 每日新增 | 14 | 日期 / 企业名称 / 事件一级(7 选项) / 事件二级 / 事件摘要 / 严重度 / 原文链接 |
 | T6 数据源 | 15 | 记录ID(自动) / 查询时间 / 数据源 / 企业名称 / 值·摘要 / 查询结果 / 结论来源 |
 
-`备注` 列区分两类行：外部汇总行含「汇总行」字样，本系统明细行固定写 `哨兵自动写入｜来源：xxx`。
+`备注` 列区分两类行：外部汇总行含「汇总行」字样，本系统明细行固定写 `哨兵自动写入｜来源：xxx`。`rmfygg` 事件在备注中附带近似口径说明（尤其「执行文书/执行公告→20 被执行人」非执行网全量明细），周报图注同样注明该口径。
 
-**T1 35 因子列更新口径（默认安全模式）**
-- `accumulate`（默认）：非存量因子把本地 `events` 中**尚未计入 T1** 的新事件数加到 T1 现有格子上，已计入的 `norm_key` 落 `t1_applied` 表，重跑绝不重复加数；同一企业同一因子同一案号（兼容全/半角括号与空格差异）即使被多源同时抓到也只累加 1 次（被去重记录同样落 `t1_applied` 防下轮补加）；**首次 T1 同步会把基线前历史事件记为基线种子不重复累加**（`run --feishu` 以本轮采集开始时间 `started_at` 为界 `baseline_cutoff`，本轮新采到的事件照常累加；单独跑 `sync-t1` 不传 cutoff 则当前本地事件全部视为基线历史）。如需把积压历史也算入，加 `--seed-existing`。
-- 存量因子（`11 经营异常` / `24 股权冻结` / `28 股权出质` / `32 对外投资`）取 `aqc_factor_base.stock_total`（爱企查接口当前总数），默认 `stock_policy=max`（`max(T1现有值, 平台当前总数)`），防止把天眼查历史口径下的较大存量刷成 0；设 `overwrite` 则以平台当前总数覆盖。
-- 未被本轮成功源覆盖的因子列一律不动；`异常因子数` / `异常总条数` / `当前最高风险` / `最近重大事件`（格式 `短名N；短名N` 前 3 项）按合并后的 35 列重算。
+**T1 / T2 写回分工与防重复口径（对齐 6fdad9c 评审意见）**
+- **T2 事件二级沿用现网短名**（如 `开庭公告`、`被执行人`，不带 `18` 等数字前缀），与 `collect_tyc_details_all.py`、`collect_official_details.py` 的 `COVERED` 清理集合一致；`factor.name`（带编号前缀）仅用于 **T1 列名** 与本地事件归一。T2 写入前拉取现网 T2 建 `(企业名称, 事件二级短名, 案号/文号)` 索引，**同案号已存在（含天眼查明细行）则跳过建行并登记 `feishu_sync` 映射**，防止跨源重复写明细。
+- **T1 35 列唯一口径源保护**：T1 现有非存量数字来自天眼查计数，`rmfygg` 公告事件与之重叠，**默认不累加**。
+- `accumulate`（默认，白名单安全累加）：默认只对白名单 `DEFAULT_ACCUMULATE_CODES`（`01–10` 爱企查工商快照基线后 diff 增量，T1 无重叠历史基数）累加未计入的新事件，落 `t1_applied` 幂等；`当前最高风险` 也只跟随实际累加事件。其余非存量列（如 17/18/19/20/25/26/27）默认保持 T1 原值不动，确需放开时显式传 `--t1-accumulate-codes 17,18`（支持 `01-10` 区间写法）；同一企业同一因子同一案号（归一全/半角括号与空格）在允许累加的集合内跨源只计 1 次，被去重的 `norm_key` 同样落 `t1_applied` 防下轮补加；爱企查开庭/立案（17/18）免费明细已接入事件与 T2 明细，但因 T1 的 17/18 已有天眼查计数基数，默认不累加、明细总数写入 `aqc_factor_base.stock_total` 备查。`local_count` 模式则把本轮指定源覆盖的列整列重算为本地计数（显式替换口径）。
+- **首次基线种子**：首次 T1 同步把基线前历史事件记为基线种子不累加（`run --feishu` 以本轮 `started_at` 为 `baseline_cutoff`），如需把积压历史也算入须显式 `--seed-existing`。
+- 存量因子（`11 经营异常` / `24 股权冻结` / `28 股权出质` / `32 对外投资`）取 `aqc_factor_base.stock_total`，默认 `stock_policy=max`（取较大值而非相加，不会重复计数），`overwrite` 则以平台当前总数覆盖。
+- 未被本轮成功源覆盖的因子列一律不动；`异常因子数` / `异常总条数` / `最近重大事件` 按合并后的 35 列重算。
+- **T3 每日新增表**：默认由朱紫怡 `scripts/daily_diff.py` 维护（T3 最新字段 `新增日期`/`今日状态`、股东名清洗、按日删除重建与公司级汇总行）。流水线 `run --feishu` 默认写 T2+T1+T6，**不触碰 T3**；只有显式 `--table t3` 才走逐条事件写 T3。
+
 
 ## 7. 测试与全量实测结果（2026-12-29）
 
-- 单测：**69 项全部通过**（覆盖 35 因子映射、爱企查 `aqc_ssr` 签名与防蜜罐信用代码校验、同名按信用代码选主体、01–09/10 快照 diff、11/24/28 及 17/18 立案开庭新增明细 diff、T1 同案号跨源去重与防覆盖/防重复累加/`baseline_cutoff` 基线种子、pccz 公开案件库当事人角色与组织形式变体匹配、T2/T3 旧短名规范化、`--feishu` 默认同步 T1 接线）。
+- 单测：**70 项全部通过**（覆盖 35 因子映射、爱企查 `aqc_ssr` 签名与防蜜罐信用代码校验、同名按信用代码选主体、01–09/10 快照 diff、11/24/28 及 17/18 立案开庭新增明细 diff、T1 同案号跨源去重与防覆盖/防重复累加/`baseline_cutoff` 基线种子、pccz 公开案件库当事人角色与组织形式变体匹配、T2/T3 旧短名规范化、`--feishu` 默认同步 T1 接线）。
 - 全量 31 家真跑 `run --feishu`（run_id `run-20261229-100718-009449`，耗时约 32 分钟）：
   - `pccz`：`status=ok`，items=0（站点可达但全名检索召回为 0）；
   - `rmfygg`：`status=ok`，抓回 78 条（本地累计 57 新 + 21 历史未同步），全部以标准二级名写入 T2（`created=78`）；
   - `aiqicha`：初跑 30/31 成功（「陕西大江置业有限公司」因存在同名已注销公司被信用代码校验拦截，改按 `credit_code` 匹配后已补采成功），现 **31/31 家工商基线齐**；存量实测 11 非零 2 家、24 非零 7 家、28 非零 9 家、32 非零 22 家；
-  - **T1 真写**：本轮更新 15 行并复核回读一致；`baseline_cutoff` 确保 21 条历史旧公告不重复加到天眼查基数、57 条新事件正常累加（`t1_applied` 共 79 条含哨兵），存量列 `max` 策略保住天眼查较高原值；T6 写入 3 条查询留痕。
+  - **T1 真写**：本轮更新 15 行并复核回读一致；`baseline_cutoff` 确保 21 条历史旧公告不重复加到天眼查基数、57 条新事件正常累加（`t1_applied` 共 79 条含哨兵），存量列 `max` 策略保住天眼查较高原值；T6 写入 3 条查询留痕。（注：此为早期全量放开策略的实测记录；测试期写入的 57 条非白名单累加与 40 行 T2 记录已回滚清理，当前默认白名单仅 `01–10`，对 T1 的 17/18/19/20 等列 0 改动。）
 
 ## 8. 已知缺口
 
 1. ~~`pccz` 全称召回失效~~（2026-12-29 已修复）：原公告库 `gglb` 只索引标题导致召回失效，已迁移至公开案件库 `gkajlb`（结构化返回被申请人/申请人/经办法院/类型/日期），全称优先 + 简称兜底 + 被申请人组织形式变体匹配，在线实测召回成都中电 2 条（26/27 各 1）与荃森 3 条旧名案件，自动剔除同名前缀不同主体（成都中电线缆）。
 2. **商业明细与官网路由层未建（对照方案 1）**：当前三源为并列独立全量查询；旧天眼查脚本 `collect_commercial.py` 只抓页面风险计数正则，**没有**抓天眼查 `/sifa`、`/jingxian` 明细表，主流水线亦无天眼查适配器；缺「商业源计数 diff → 按因子标签路由官网 → 被拦进人机协同队列并落 T2『明细待补』」的调度层与队列表；zxgk / gsxt / 信用中国 / 税务局官网适配器均未开发。
-3. **aiqicha 免费权限限制**：司法明细与工商变更历史明细列表不可见（仅见变更总次数），故 01–09 历史变更次数无法回填 T1；`09 实控人` 姓名脱敏（如 `李*`、`**%`）只能近似比对；`32 对外投资` 仅取总数。12/13/14/15/16/21/22/23/29/30/31/33/34/35 等 D 类因子暂未被三源在线覆盖，T1 对应列保留原值不清空。
+3. **aiqicha 免费权限限制**：17 立案（`filinginfoAjax`）与 18 开庭（`opennoticeAjax`）免费明细已接入（首扫建基线、后续 list_add 增量产事件），但裁判文书等其余司法明细列表仍锁权限不可见；01–09 历史工商变更明细仍只见变更总次数，无法回填 T1；`09 实控人` 姓名脱敏（如 `李*`、`**%`）只能近似比对；`32 对外投资` 仅取总数。12/13/14/15/16/21/22/23/29/30/31/33/34/35 等 D 类因子暂未被三源在线覆盖，T1 对应列保留原值不清空。
 4. **本地源库缺失**：`data/source/{bankruptcy.db, ali_assets.db}` 不存在，`bankruptcy` / `auction` 两个 db 型适配器默认不启用（`orchestrator.DEFAULT_SOURCES` 只含在线三源）。
 5. **T7 未建**：`config.runtime.json` 的 `tables.t7` 为空，`send_report` 会跳过写 T7，不抛错。
 6. **`scripts/` 统一从 `config/runtime.json` 读配置**（公共模块 `scripts/common_cfg.py`）：
-   - `run_daily.bat` 走主流水线 `cli run --feishu`，可用 `RISK_PYTHON` / `RISK_CONFIG` 覆盖解释器与配置路径；
+   - 三源流水线走独立脚本 `run_sentinel_collectors.bat`（`cli run --feishu`，可用 `RISK_PYTHON` / `RISK_CONFIG` 覆盖解释器与配置路径）；**MR 不改动 `scripts/run_daily.bat`**（保持与目标 `main` 完全一致），避免覆盖本机已扩展但未提交的「天眼查刷新 → 官方明细 → `daily_diff` T3 → T3 转 T2 行动树 → 每日卡片」6 步链路；
    - 一次性建表/改表/旧表迁移脚本已于 2026-12-29 清理出库（git 历史可追溯）；
-   - 旧商业脚本 `collect_commercial.py` / `collect_tyc_basic.py` / `daily_diff.py` / `update_t5_basic.py` 依赖 `data/coverage_raw.json` 与 CDP（`127.0.0.1:9222`），只抓商业源计数和基础信息，与新 `RawItem` 流水线分开使用；`collect_aiqicha_details.py` 为早期 CDP 明细试验脚本，现主链路已由 `aiqicha_adapter.py` 纯 `requests` 取代。
+   - 旧商业脚本 `collect_commercial.py` / `collect_tyc_basic.py` / `daily_diff.py` / `update_t5_basic.py` 依赖 `data/coverage_raw.json` 与 CDP（取自 `common_cfg` 的 `cdp_url`）：`collect_commercial.py` 抓商业源计数、`collect_tyc_basic.py` 抓基础信息与股东清洗、`daily_diff.py` 负责 T3 每日汇总；本 MR 完整保留 `6fdad9c` 的 `daily_diff.py` 汇总逻辑、`collect_tyc_details_all.py`（天眼查 `/sifa` `/jingxian` 明细抓 T2）与 `collect_official_details.py`（官方+爱企查明细写 T2），仅将其 Base token / 表 ID / CDP 地址改为从 `common_cfg`（`config/runtime.json`）读取，消除表 ID 硬编码。
+   - `daily_card.py`（每日卡片发「风控哨兵群」）与 `weekly_report/publisher.py` 来自 `c6a4e3e`：`daily_card.py` 的 T3 表 ID 改为 `common_cfg.require_table(_S, 't3')` 读取并兼容 `lark-cli` 分页日志头 JSON 解析；`send_report`/`send_text` 发送目标合并为「配置 `feishu.report_chat_id` 则用 `--chat-id` 发群，否则用 `--user-id` 发 `report_user_id`」（避免把 `ou_...` 传给 `--chat-id`），`--as` 沿用 `feishu.identity`。
+   - 周报模块 `src/subagents/weekly_report/` 与 `scripts/make_weekly_charts.py` 保持朱紫怡实现，仅在图表底部图注补充 rmfygg 近似口径说明。
 7. **计划任务残留**：如曾注册 `Sentinel*` 计划任务，需手动核查：`schtasks /query /fo LIST | findstr Sentinel`。
 
 ## 9. 下一步（按优先级）

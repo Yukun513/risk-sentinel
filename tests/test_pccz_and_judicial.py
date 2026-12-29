@@ -192,8 +192,15 @@ class TestAiqichaJudicialListAndT1Dedup(unittest.TestCase):
                 conn.execute("INSERT INTO t1_applied(norm_key, entity_name, factor_code, level, applied_at) VALUES('__t1_baseline_seeded__','','','',datetime('now'))")
                 conn.commit()
                 recs = [{"record_id": "rec1", "fields": {"企业名称": AQC_ENT["name"], "18 开庭公告": 10}}]
-                updates, applied, _, _ = T1.plan_t1_updates(
+                # 默认白名单（01-10）不含 18：不往天眼查基数叠加
+                u_def, _, _, _ = T1.plan_t1_updates(
                     conn, recs, mode="accumulate", sources=["aiqicha", "rmfygg"], seed_existing=True
+                )
+                self.assertNotIn("18 开庭公告", u_def.get("rec1", {}))
+                # 显式放开 18 时：跨源同案号去重只加 2 次，3 个 norm_key 均落 t1_applied
+                updates, applied, _, _ = T1.plan_t1_updates(
+                    conn, recs, mode="accumulate", sources=["aiqicha", "rmfygg"],
+                    seed_existing=True, accumulate_codes={"18"},
                 )
                 self.assertEqual(updates["rec1"]["18 开庭公告"], 12)
                 self.assertEqual(len(applied["rec1"]), 3)

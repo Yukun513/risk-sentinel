@@ -26,6 +26,11 @@ class Factor:
 
 STOCK_FACTOR_CODES = {"11", "24", "28", "32"}
 
+# 默认允许 accumulate 累加到 T1 现有基数上的非存量因子白名单：仅限 01–10 爱企查基线后工商快照 diff 增量。
+# 原因（朱紫怡 MR 评审意见）：T1 的 17/18/19 等非存量列已有天眼查计数基数，rmfygg 公告事件与天眼查同源重叠，
+# 累加会把同一件事算两次。其他非存量列如需放开，须显式指定 --t1-accumulate-codes 或改用 local_count 整列重算。
+DEFAULT_ACCUMULATE_CODES = {"01", "02", "03", "04", "05", "06", "07", "08", "09", "10"}
+
 # code, short, category, default_level, impact, action
 _ROWS = [
     ("01", "企业名称变更", "主体资格", "P2", "主体称谓变化，影响合同/送达抬头与外部识别", "核对工商更名核准日期，更新合同与开票抬头"),

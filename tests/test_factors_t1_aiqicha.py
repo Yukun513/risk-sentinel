@@ -246,17 +246,33 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
     def test_accumulate_preserves_stock_and_idempotent(self):
         with tempfile.TemporaryDirectory() as td:
             conn = self._setup_db(Path(td))
-            recs = self._t1_records()
-            updates, applied, details, _ = T1.plan_t1_updates(
-                conn, recs, mode="accumulate", stock_policy="max",
-                sources=["pccz", "rmfygg", "aiqicha"], seed_existing=True,
-            )
-            upd = updates["rec1"]
-            self.assertEqual(upd["27 破产受理重整清算"], 2)
-            self.assertEqual(upd["17 立案信息"], 31)  # 现有 30 + 新增 1
-            self.assertNotIn("22 限制高消费", upd)     # 未覆盖因子保持原值 6
-            self.assertEqual(len(applied["rec1"]), 3)  # 2 条 pccz + 1 条 rmfygg 计入 applied
-            conn.close()
+            try:
+                recs = self._t1_records()
+                # 默认白名单（01–10）下，17/27 等已有天眼查基数的非存量因子不得累加，防与 rmfygg/pccz 重复
+                updates, applied, _, _ = T1.plan_t1_updates(
+                    conn, recs, mode="accumulate", stock_policy="max",
+                    sources=["pccz", "rmfygg", "aiqicha"], seed_existing=True,
+                )
+                upd = updates["rec1"]
+                self.assertNotIn("27 破产受理重整清算", upd)
+                self.assertNotIn("17 立案信息", upd)
+                self.assertNotIn("22 限制高消费", upd)
+                self.assertEqual(applied.get("rec1", []), [])
+                self.assertEqual(upd["11 经营异常"], 2)      # 存量因子 max(0,2)=2 仍补入
+                self.assertEqual(upd["32 对外投资"], 20)     # 存量因子 max(0,20)=20 仍补入
+
+                # 显式放开白名单后，非存量事件可累加且幂等
+                updates2, applied2, _, _ = T1.plan_t1_updates(
+                    conn, recs, mode="accumulate", stock_policy="max",
+                    sources=["pccz", "rmfygg", "aiqicha"], seed_existing=True,
+                    accumulate_codes={"27", "17"},
+                )
+                upd2 = updates2["rec1"]
+                self.assertEqual(upd2["27 破产受理重整清算"], 2)
+                self.assertEqual(upd2["17 立案信息"], 31)
+                self.assertEqual(len(applied2["rec1"]), 3)
+            finally:
+                conn.close()
 
     def test_full_numbers_and_rerun_no_double_add(self):
         with tempfile.TemporaryDirectory() as td:
@@ -267,7 +283,7 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
                     "raw_dir": str(Path(td) / "raw"),
                     "feishu": {"base_token": "b", "tables": {"t1": "tbl1"}},
                 }, mode="accumulate", sources=["pccz", "rmfygg", "aiqicha"], records=recs,
-                    seed_existing=True)
+                    seed_existing=True, accumulate_codes={"27", "17"})
                 self.assertEqual(r1["updated"], 1)
                 self.assertEqual(m_upd.call_count, 1)
                 sent = m_upd.call_args[0][1]["rec1"]
@@ -290,7 +306,8 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
                     "raw_dir": str(Path(td) / "raw"),
                     "feishu": {"base_token": "b", "tables": {"t1": "tbl1"}},
                 }, mode="accumulate", sources=["pccz", "rmfygg", "aiqicha"],
-                    records=[{"record_id": "rec1", "fields": merged}], seed_existing=True)
+                    records=[{"record_id": "rec1", "fields": merged}], seed_existing=True,
+                    accumulate_codes={"27", "17"})
                 self.assertEqual(r2["planned"], 0)
                 self.assertEqual(r2["updated"], 0)
                 self.assertEqual(m_upd.call_count, 1)
@@ -310,29 +327,35 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
             conn.close()
 
     def test_default_no_double_count_backlog_but_counts_new_events(self):
-        """默认不把基线前积压事件重复加到 T1，但基线后新入库的事件正常累加。"""
+        """默认不把基线前积压事件或非白名单公告事件加到 T1；白名单内基线后新事件正常累加。"""
         with tempfile.TemporaryDirectory() as td:
             conn = self._setup_db(Path(td))
-            recs = self._t1_records()
-            cfg = {"raw_dir": str(Path(td) / "raw"),
-                   "feishu": {"base_token": "b", "tables": {"t1": "tbl1"}}}
-            with mock.patch.object(T1, "_batch_update_t1"):
-                r1 = T1.sync_t1(conn, cfg, sources=["pccz"], records=recs)
-            # 基线前已有 2 条 pccz 事件未直接 +2 到 27 列（避免与天眼查重叠历史重复计）
-            self.assertNotIn("27 破产受理重整清算", r1["details"][0]["sample_changes"]
-                             if r1["details"] and r1["details"][0]["entity_name"] == ENT["name"] else {})
+            try:
+                recs = self._t1_records()
+                cfg = {"raw_dir": str(Path(td) / "raw"),
+                       "feishu": {"base_token": "b", "tables": {"t1": "tbl1"}}}
+                with mock.patch.object(T1, "_batch_update_t1"):
+                    T1.sync_t1(conn, cfg, sources=["pccz"], records=recs)
 
-            # 基线后新入库一条 L18 开庭公告事件
-            ev_new = build_event(RawItem(source="rmfygg", source_id="new1",
-                                         title=f"{ENT['name']}开庭传票", extra={
-                                             "announcement_type": "开庭传票", "group": "litigation"}), ENT)
-            dbm.insert_event(conn, ev_new)
-            conn.commit()
-            # rmfygg 不在 r1 sources 内，这里 standalone sources=None 可累计；只测新 norm_key 不在 applied
-            updates, applied, _, _ = T1.plan_t1_updates(conn, recs, mode="accumulate", sources=["rmfygg"])
-            changed = {k: v for k, v in updates["rec1"].items() if k[:2].isdigit()}
-            self.assertEqual(changed.get("18 开庭公告"), 1)  # 只在原 0 基础上 +1，且基线后新事件被计入
-            conn.close()
+                ev_new = build_event(RawItem(source="rmfygg", source_id="new1",
+                                             title=f"{ENT['name']}开庭传票", extra={
+                                                 "announcement_type": "开庭传票", "group": "litigation"}), ENT)
+                dbm.insert_event(conn, ev_new)
+                # 基线后新入库的白名单工商变更（04 注册资本）可累加
+                ev_biz = build_event(RawItem(source="aiqicha", source_id="biz_new1",
+                                             title="注册资本变更", extra={
+                                                 "change_type": "biz_change", "factor_code": "04",
+                                                 "before": "10000万", "after": "20000万"}), ENT)
+                dbm.insert_event(conn, ev_biz)
+                conn.commit()
+                updates, applied, _, _ = T1.plan_t1_updates(conn, recs, mode="accumulate", sources=["rmfygg", "aiqicha"])
+                self.assertNotIn("18 开庭公告", updates.get("rec1", {}))  # 非白名单 rmfygg 公告默认不累加
+                changed = {k: v for k, v in updates["rec1"].items() if k[:2].isdigit()}
+                self.assertEqual(changed.get("04 注册资本变更"), 1)
+                self.assertEqual(len(applied["rec1"]), 1)
+                self.assertEqual(applied["rec1"][0][0], ev_biz["norm_key"])
+            finally:
+                conn.close()
 
 
     def test_baseline_cutoff_does_not_swallow_new_run_events(self):
@@ -358,7 +381,7 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
                    "feishu": {"base_token": "b", "tables": {"t1": "tbl1"}}}
             with mock.patch.object(T1, "_batch_update_t1") as m_upd:
                 r1 = T1.sync_t1(conn, cfg, sources=["pccz"], records=recs,
-                                baseline_cutoff="2026-12-29 10:00:00")
+                                baseline_cutoff="2026-12-29 10:00:00", accumulate_codes={"27"})
             self.assertEqual(r1["updated"], 1)
             sent = m_upd.call_args[0][1]["rec1"]
             self.assertEqual(sent["27 破产受理重整清算"], 6)  # 5 + 1（只加 cutoff 后那 1 条）
@@ -376,13 +399,44 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
             self.assertEqual(m_upd2.call_count, 0)
             conn.close()
 
-    def test_t2_row_canonicalizes_legacy_short_subcategory(self):
+    def test_t2_row_uses_short_subcategory_and_caliber_note(self):
         from src.subagents.notifier import feishu as fs_mod
-        ev = {"entity_name": ENT["name"], "category": "司法执行", "subcategory": "开庭公告",
-              "level": "P2", "title": "开庭公告", "source": "rmfygg", "detail": {}}
+        # T2 二级用短名对齐朱紫怡明细脚本口径；rmfygg 20 被执行人备注须带近似口径说明
+        ev = build_event(RawItem(source="rmfygg", source_id="zx1",
+                                 title=f"{ENT['name']}执行公告", case_no="(2026)川01执1号",
+                                 extra={"announcement_type": "执行公告", "group": "litigation"}), ENT)
         rec = fs_mod.event_to_t2(ev, ENT)
-        self.assertEqual(rec["事件二级"], "18 开庭公告")
+        self.assertEqual(ev["subcategory"], "20 被执行人")
+        self.assertEqual(rec["事件二级"], "被执行人")
         self.assertEqual(rec["事件一级"], "司法执行")
+        self.assertIn("近似口径", rec["备注"])
+        self.assertEqual(ev["level"], "P0")
+
+    def test_sync_events_dedupes_by_case_no_against_existing_t2(self):
+        import sqlite3
+        from src.subagents.notifier import feishu as fs_mod
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.executescript(dbm.SCHEMA)
+            dbm.upsert_entity(conn, ENT)
+            ev = build_event(RawItem(source="rmfygg", source_id="kt_dup",
+                                     title=f"{ENT['name']}开庭公告", case_no="(2026)川01民初99号",
+                                     extra={"announcement_type": "开庭传票", "group": "litigation"}), ENT)
+            dbm.insert_event(conn, ev)
+            conn.commit()
+            cfg = {"feishu": {"base_token": "b", "identity": "user", "tables": {"t2": "tbl_t2"}}}
+            remote = {(ENT["name"], "开庭公告", "(2026)川01民初99号"): "rec_existing_1"}
+            with mock.patch.object(fs_mod, "fetch_t2_case_index", return_value=remote), \
+                 mock.patch.object(fs_mod, "_batch_create") as m_bc:
+                res = fs_mod.sync_events(conn, cfg, to="t2")
+                self.assertEqual(res["created"], 0)
+                self.assertEqual(res["deduped"], 1)
+                m_bc.assert_not_called()
+            row = conn.execute("SELECT record_id FROM feishu_sync WHERE norm_key=?", (ev["norm_key"],)).fetchone()
+            self.assertEqual(row[0], "rec_existing_1")
+        finally:
+            conn.close()
 
 
 class TestCliT1Wiring(unittest.TestCase):

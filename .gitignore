@@ -19,9 +19,16 @@ data/t3_*.json
 data/collect*.log
 data/daily_run.log
 logs/
+.gitlab_token
+data/mr1/
+data/mr1_changes.json
+data/*.manifest.json
+data/tyc_tables_langhong.json
+reports/
 
-# --- 浏览器登录态（97M，含各站 cookie，绝对不入库）---
+# --- 浏览器登录态与工作区私有数据（不入库）---
 chrome-profiles/
-
-# --- 本地工作记忆（含 base_token / 表 ID 等运行标识）---
 .workbuddy/
+data/weekly/
+data/weekly_reports.json
+data/mr1_changes*.json

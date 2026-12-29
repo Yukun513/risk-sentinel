@@ -213,6 +213,14 @@ def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict | 
         else:
             return None
 
+    if item.source == "rmfygg":
+        if factor.code == "20":
+            note = ("近似口径：来源人民法院公告网执行类公告（执行文书/执行公告）映射为20被执行人，"
+                    "非执行信息公开网被执行人全量明细，与天眼查计数存在重叠/口径差")
+        else:
+            note = "口径说明：来源人民法院公告网公告，非对应因子官方全量明细，与天眼查计数/明细可能存在重叠"
+        extra = {**extra, "caliber_note": note}
+
     norm_key = f"{entity['name']}|{item.source}|{item.source_id}"
     return {
         "norm_key": norm_key,

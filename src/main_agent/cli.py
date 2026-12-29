@@ -43,7 +43,7 @@ def cmd_run(args) -> int:
         conn = dbm.connect(cfg["db_path"])
         if args.feishu:
             fs = feishu.sync_events(conn, cfg, to=args.table)
-            print(f"feishu sync -> {fs.get('table')}: created={fs.get('created')}")
+            print(f"feishu sync -> {fs.get('table')}: created={fs.get('created')} deduped={fs.get('deduped', 0)}")
             if not args.no_t1:
                 ok_sources = [s for s, st in r["stats"].items() if st.get("status") in ("ok", "partial")]
                 try:
@@ -51,6 +51,7 @@ def cmd_run(args) -> int:
                         conn, cfg, mode=args.t1_mode, stock_policy=args.t1_stock_policy,
                         sources=ok_sources, dry_run=False,
                         baseline_cutoff=r["started_at"],
+                        accumulate_codes=_parse_codes(getattr(args, "t1_accumulate_codes", None)),
                     )
                     print(f"feishu sync -> t1: updated={t1.get('updated')} planned={t1.get('planned')} mode={t1.get('mode')}")
                 except feishu.LarkError as e:
@@ -73,6 +74,25 @@ def cmd_run(args) -> int:
     return 0
 
 
+def _parse_codes(s: str | None) -> set[str] | None:
+    """解析 '01-10,17,18' 形式的白名单字符串为因子 code 集合；空串/None 返回 None（走默认白名单）。"""
+    if not s or not s.strip():
+        return None
+    out: set[str] = set()
+    for part in s.replace("，", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            a, b = a.strip().zfill(2), b.strip().zfill(2)
+            for n in range(int(a), int(b) + 1):
+                out.add(f"{n:02d}")
+        else:
+            out.add(part.zfill(2))
+    return out
+
+
 def cmd_sync_t1(args) -> int:
     cfg = load_config(args.config)
     conn = dbm.connect(cfg["db_path"])
@@ -80,12 +100,34 @@ def cmd_sync_t1(args) -> int:
     res = t1_mod.sync_t1(
         conn, cfg, mode=args.t1_mode, stock_policy=args.t1_stock_policy,
         sources=sources, dry_run=args.dry_run, seed_existing=args.seed_existing,
+        accumulate_codes=_parse_codes(getattr(args, "t1_accumulate_codes", None)),
     )
     print(f"T1 sync mode={res['mode']} dry_run={res['dry_run']} planned={res['planned']} updated={res['updated']}")
     for d in res["details"][:15]:
         print(f"  {d['entity_name']}: 异常因子数={d['异常因子数']} 异常总条数={d['异常总条数']} "
               f"最近重大事件={d['最近重大事件']} 变动因子={d['sample_changes']} 汇总变动={d.get('summary_changes')}")
     conn.close()
+    return 0
+
+
+def cmd_weekly(args) -> int:
+    r = orchestrator.run_weekly(
+        week=args.week, start=args.start, end=args.end,
+        publish=args.publish, send=args.send, offline=args.offline,
+        cfg_path=args.config,
+    )
+    print(
+        f"weekly {r['period_key']} {r['start']}~{r['end']} entities={r['entities']} "
+        f"records={r['window_records']} events={r['events']} companies={r['companies']}"
+    )
+    print(f"report: {r['report_path']}")
+    print(f"charts: {r['chart_dashboard']} | {r['chart_panorama']}")
+    if r.get("published"):
+        print(f"feishu doc ({r.get('doc_action')}): {r.get('doc_url')}")
+        if r.get("message_id"):
+            print(f"message_id: {r['message_id']}")
+        if r.get("send_error"):
+            print(f"send_error: {r['send_error']}")
     return 0
 
 
@@ -124,6 +166,8 @@ def main() -> int:
                    help="T1 更新策略：accumulate 增量累加(默认) / local_count 覆盖本轮源覆盖的因子列")
     r.add_argument("--t1-stock-policy", choices=["max", "overwrite"], default=None,
                    help="T1 存量因子列策略：max 取较大值(默认) / overwrite 用平台当前总数覆盖")
+    r.add_argument("--t1-accumulate-codes", default=None,
+                   help="允许累加进 T1 的因子编号白名单（如 01-10,17），默认 01-10 防与天眼查基数重复")
     r.set_defaults(func=cmd_run)
 
     t = sub.add_parser("sync-t1", help="不采集，直接用本地事件与存量基线更新飞书 T1")
@@ -133,10 +177,21 @@ def main() -> int:
     t.add_argument("--sources", default="", help="限定累计哪些来源的本地事件，如 aiqicha,rmfygg")
     t.add_argument("--t1-mode", choices=["accumulate", "local_count"], default=None)
     t.add_argument("--t1-stock-policy", choices=["max", "overwrite"], default=None)
+    t.add_argument("--t1-accumulate-codes", default=None,
+                   help="允许累加进 T1 的因子编号白名单（如 01-10,17），默认 01-10 防与天眼查基数重复")
     t.set_defaults(func=cmd_sync_t1)
 
     s = sub.add_parser("stats", help="show local stats")
     s.set_defaults(func=cmd_stats)
+
+    w = sub.add_parser("weekly", help="生成关联企业重大事项变化周报（子 Agent）")
+    w.add_argument("--week", default=None, help="ISO 周，如 2026-W52；不传则默认最近 7 天")
+    w.add_argument("--start", default=None, help="统计开始日期 YYYY-MM-DD")
+    w.add_argument("--end", default=None, help="统计结束日期 YYYY-MM-DD")
+    w.add_argument("--publish", action="store_true", help="创建/更新飞书周报文档")
+    w.add_argument("--send", action="store_true", help="发布后发送飞书链接消息（需同时 --publish）")
+    w.add_argument("--offline", action="store_true", help="使用本地缓存的 T1/T2 数据，不拉飞书")
+    w.set_defaults(func=cmd_weekly)
 
     args = p.parse_args()
     return args.func(args)

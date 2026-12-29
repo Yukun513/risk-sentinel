@@ -13,11 +13,17 @@ from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-import argparse
+import sys
 
-from common_cfg import require_base_token, require_table, settings
-
+RAW = ROOT / "data" / "coverage_raw.json"
+SNAP_DIR = ROOT / "data" / "snapshots"
+BASE = ""
+T3 = ""
 IDENTITY = "user"
+
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+from common_cfg import require_base_token, require_table, settings
 
 FACTORS = [
     ("L01", "01 企业名称变更"), ("L02", "02 注册地址变更"), ("L03", "03 经营范围变更"),
@@ -66,13 +72,27 @@ def _norm_name(x):
     return " ".join((x or "").split())
 
 
+ROLE = {"受益所有人", "实际控制人", "控股股东", "法定代表人", "大股东", "最终受益人", "疑似实际控制人"}
+
+
+def _clean_sh_name(x):
+    toks = [t for t in _norm_name(x).split(" ") if t]
+    comp = [t for t in toks if any(k in t for k in ("公司", "企业", "合伙"))]
+    if comp:
+        return max(comp, key=len)
+    names = [t for t in toks if len(t) in (2, 3, 4) and all("\u4e00" <= ch <= "\u9fff" for ch in t) and t not in ROLE and "天眼" not in t and "风险" not in t]
+    if names:
+        return max(names, key=len)
+    return toks[0] if toks else ""
+
+
 def current_state(raw):
     st = {}
     for name, rec in raw.items():
         b = rec.get("tyc_basic") or {}
         sh = {}
         for x in b.get("shareholders") or []:
-            nm = _norm_name(x.get("name"))
+            nm = _clean_sh_name(x.get("name"))
             if nm:
                 sh[nm] = x.get("ratio") or ""
         st[name] = {
@@ -103,7 +123,8 @@ def severity_for(lid):
 
 
 def main():
-    global IDENTITY
+    global RAW, SNAP_DIR, BASE, T3, IDENTITY
+    import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
     args = ap.parse_args()
@@ -111,8 +132,9 @@ def main():
     IDENTITY = s["identity"]
     BASE = require_base_token(s)
     T3 = require_table(s, "t3")
-    raw = json.loads(s["raw_path"].read_text(encoding="utf-8"))
+    RAW = s["raw_path"]
     SNAP_DIR = s["snap_dir"]
+    raw = json.loads(RAW.read_text(encoding="utf-8"))
     cur = current_state(raw)
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     today = date.today().isoformat()
@@ -122,24 +144,27 @@ def main():
         print("baseline saved", today, "entities", len(cur))
         return
     prev = json.loads(snaps[-1].read_text(encoding="utf-8"))
-    recs = []
+    for _n, _s in prev.items():
+        if isinstance(_s, dict) and isinstance(_s.get("shareholders"), dict):
+            _s["shareholders"] = {_clean_sh_name(k): v for k, v in _s["shareholders"].items() if _clean_sh_name(k)}
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    per = {name: [] for name in cur}
     for name, c in cur.items():
         p = prev.get(name) or {}
         pc = p.get("counts") or {}
+        events = per[name]
         for lid, _ in FACTORS:
             old = int(pc.get(lid) or 0)
             new = int(c["counts"].get(lid) or 0)
             if new > old:
-                recs.append({
-                    "日期": now, "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
+                events.append({
+                    "日期": now, "新增日期": f"{today} 00:00", "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
                     "事件一级": [category_for(lid)], "事件二级": NAME[lid],
                     "事件摘要": f"{NAME[lid]} 新增 {new - old} 条（{old} → {new}）",
                     "变动前": str(old), "变动后": str(new), "严重度": [severity_for(lid)],
                     "对我方影响": "待补我方关系后判断", "建议动作": "核实明细并评估对我方债权/担保/项目的影响",
                     "处置状态": ["待确认"], "备注": f"计数对比 {snaps[-1].stem}",
                 })
-        # 股东变化
         psh = p.get("shareholders") or {}
         csh = c.get("shareholders") or {}
         if psh or csh:
@@ -151,8 +176,8 @@ def main():
                 if added: parts.append("新增：" + "、".join(added))
                 if removed: parts.append("退出：" + "、".join(removed))
                 if changed: parts.append("比例变化：" + "、".join(f"{k} {psh[k]}→{csh[k]}" for k in changed))
-                recs.append({
-                    "日期": now, "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
+                events.append({
+                    "日期": now, "新增日期": f"{today} 00:00", "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
                     "事件一级": ["股权变更"], "事件二级": "股东/持股比例变更",
                     "事件摘要": "股东变化：" + "；".join(parts),
                     "变动前": "；".join(f"{k}({v})" for k, v in psh.items())[:400],
@@ -161,10 +186,9 @@ def main():
                     "建议动作": "核实变更记录/工商登记，评估逃废债与担保效力", "处置状态": ["待确认"],
                     "备注": f"股东快照对比 {snaps[-1].stem}",
                 })
-        # 法定代表人 / 注册资本
         if p.get("legal_person") and c.get("legal_person") and p["legal_person"] != c["legal_person"]:
-            recs.append({
-                "日期": now, "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
+            events.append({
+                "日期": now, "新增日期": f"{today} 00:00", "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
                 "事件一级": ["股权变更"], "事件二级": "法定代表人变更",
                 "事件摘要": f"法定代表人变更：{p['legal_person']} → {c['legal_person']}",
                 "变动前": p["legal_person"], "变动后": c["legal_person"], "严重度": ["P1"],
@@ -174,8 +198,8 @@ def main():
             })
         if p.get("reg_capital") is not None and c.get("reg_capital") is not None and p["reg_capital"] != c["reg_capital"]:
             down = c["reg_capital"] < p["reg_capital"]
-            recs.append({
-                "日期": now, "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
+            events.append({
+                "日期": now, "新增日期": f"{today} 00:00", "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
                 "事件一级": ["股权变更"], "事件二级": "注册资本变更",
                 "事件摘要": f"注册资本变更：{p['reg_capital']} 万 → {c['reg_capital']} 万",
                 "变动前": str(p["reg_capital"]), "变动后": str(c["reg_capital"]),
@@ -185,26 +209,69 @@ def main():
                 "备注": f"基础信息对比 {snaps[-1].stem}",
             })
         if p.get("status") and c.get("status") and p["status"] != c["status"]:
-            recs.append({
-                "日期": now, "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
+            events.append({
+                "日期": now, "新增日期": f"{today} 00:00", "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
                 "事件一级": ["主体资格"], "事件二级": "存续状态",
                 "事件摘要": f"存续状态变更：{p['status']} → {c['status']}",
                 "变动前": p["status"], "变动后": c["status"], "严重度": ["P0"],
                 "对我方影响": "主体资格变化，需核查债权追索/送达对象", "建议动作": "核实登记状态并评估追索方案",
                 "处置状态": ["待确认"], "备注": f"对比 {snaps[-1].stem}",
             })
-    if recs:
+    # delete today's existing rows (idempotent rerun)
+    ids_today = []
+    try:
+        for off in range(0, 5000, 200):
+            r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T3, "--as", IDENTITY, "--limit", "200", "--offset", str(off), "--format", "json")
+            d = r["data"]; f = d["fields"]; idx = {k: i for i, k in enumerate(f)}
+            if not d["data"]:
+                break
+            for rid, row in zip(d["record_id_list"], d["data"]):
+                dt = str(row[idx.get("日期", 0)] or "")[:10]
+                if dt == today:
+                    ids_today.append(rid)
+            if len(d["data"]) < 200:
+                break
+        for i in range(0, len(ids_today), 100):
+            lark("base", "+record-delete", "--base-token", BASE, "--table-id", T3, "--as", IDENTITY, "--json", json.dumps({"record_id_list": ids_today[i:i+100]}), "--yes")
+    except Exception as e:  # noqa: BLE001
+        print("delete today skip", str(e)[:100])
+    rows = []
+    new_count = 0
+    order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+    for name, c in cur.items():
+        evs = per.get(name) or []
+        if not evs:
+            continue
+        if len(evs) == 1:
+            ev = evs[0]; ev["今日状态"] = ["有新增"]; new_count += 1; rows.append(ev); continue
+        cats = [e.get("事件一级", ["其他"])[0] for e in evs]
+        sevs = [e.get("严重度", ["P2"])[0] for e in evs]
+        sev = sorted(sevs, key=lambda x: order.get(x, 9))[0]
+        summary = "；".join(f"{i+1}) {e.get('事件摘要','')}" for i, e in enumerate(evs))[:900]
+        impacts = "；".join(dict.fromkeys(e.get("对我方影响", "") for e in evs if e.get("对我方影响")))[:400]
+        actions = "；".join(dict.fromkeys(e.get("建议动作", "") for e in evs if e.get("建议动作")))[:400]
+        rows.append({
+            "日期": now, "新增日期": f"{today} 00:00", "企业名称": name,
+            "统一社会信用代码": c.get("credit_code") or "",
+            "今日状态": ["有新增"],
+            "事件一级": [cats[0] if len(set(cats)) == 1 else "其他"],
+            "事件二级": f"当日多项新增（{len(evs)}项）",
+            "事件摘要": summary, "严重度": [sev],
+            "对我方影响": impacts, "建议动作": actions, "处置状态": ["待确认"],
+            "备注": f"当日新增 {len(evs)} 项（公司级汇总）",
+        })
+        new_count += 1
+    if not rows:
+        rows.append({"日期": f"{today} 00:00", "企业名称": "今日无任何公司新增", "统一社会信用代码": "",
+                     "今日状态": ["今日无新增"], "事件摘要": "今日无任何公司新增", "备注": "每日记录：今日无任何公司新增"})
+    if rows:
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-            json.dump({"create_records": recs}, f, ensure_ascii=False)
-            tmp = f.name
+            json.dump({"create_records": rows}, f, ensure_ascii=False); tmp = f.name
         try:
-            r = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T3,
-                     "--as", IDENTITY, "--json", f"@{tmp}")
-            print("new records", len(r["data"].get("record_id_list") or []))
+            res = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T3, "--as", IDENTITY, "--json", f"@{tmp}")
+            print("daily rows", len(res["data"].get("record_id_list") or []), "with new", new_count)
         finally:
             Path(tmp).unlink(missing_ok=True)
-    else:
-        print("no new abnormalities")
     (SNAP_DIR / f"{today}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
     print("snapshot saved", today)
 

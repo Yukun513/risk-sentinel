@@ -212,6 +212,11 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
     impact, action = _advice(ev)
     extra = (ev.get("detail") or {}).get("extra") or {}
     cat, sub = _canonical_factor_labels(ev)
+    pf = parse_factor(ev.get("subcategory") or "")
+    t2_sub = pf.short if pf is not None else sub  # T2 沿用现网短名（如「开庭公告」），T1 列名才带编号前缀
+    note_base = f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}"
+    caliber_note = str(extra.get("caliber_note") or "").strip()
+    remark = f"{note_base}｜{caliber_note}" if caliber_note else note_base
     rec = {
         "企业名称": ev["entity_name"],
         "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
@@ -220,7 +225,7 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
         "当前存续状态": ent.get("open_status") or "",
         "事件日期": _dt(ev.get("occur_date") or ""),
         "事件一级": cat,
-        "事件二级": sub,
+        "事件二级": t2_sub,
         "事件摘要": ev.get("title") or ev["subcategory"],
         "变动前": str(extra.get("before") or ""),
         "变动后": str(extra.get("after") or ""),
@@ -231,7 +236,7 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
         "建议动作": action,
         "处置状态": "待确认",
         "原文链接": ev.get("source_url") or "",
-        "备注": f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}",
+        "备注": remark,
     }
     if ev.get("amount") is not None:
         rec["涉及金额"] = float(ev["amount"])
@@ -362,11 +367,48 @@ def _entity_map(conn) -> dict[str, dict]:
     return out
 
 
+def fetch_t2_case_index(cfg: dict) -> dict[tuple[str, str, str], str]:
+    """读取现网 T2 建立跨源去重索引：(企业名称, 事件二级短名, 案号/文号) -> record_id（仅案号非空项）。"""
+    fs = cfg["feishu"]
+    tid = (fs.get("tables") or {}).get("t2")
+    if not tid:
+        return {}
+    idx: dict[tuple[str, str, str], str] = {}
+    offset = 0
+    while True:
+        d = _run([
+            "base", "+record-list",
+            "--base-token", fs["base_token"],
+            "--table-id", tid,
+            "--as", fs.get("identity", "user"),
+            "--limit", "200",
+            "--offset", str(offset),
+            "--json",
+        ]).get("data") or {}
+        cols = d.get("fields") or []
+        rows = d.get("data") or []
+        rids = d.get("record_id_list") or []
+        pos = {c: k for k, c in enumerate(cols)}
+        for k, row in enumerate(rows):
+            rid = rids[k] if k < len(rids) else ""
+            name = str(row[pos["企业名称"]] if "企业名称" in pos else "").strip()
+            sub = str(row[pos["事件二级"]] if "事件二级" in pos else "").strip()
+            pf = parse_factor(sub)
+            sub_short = pf.short if pf else sub
+            case_no = str(row[pos["案号/文号"]] if "案号/文号" in pos else "").strip()
+            if rid and name and sub_short and case_no:
+                idx.setdefault((name, sub_short, case_no), rid)
+        if not d.get("has_more") or not rows:
+            break
+        offset += len(rows)
+    return idx
+
+
 def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2") -> dict:
     """把未同步事件写入台账。
 
-    to='t2'（默认）：写 T2 异常总表明细行，是主通道。
-    to='t3'：写 T3 每日新增异常表，按天留痕。
+    to='t2'（默认）：写 T2 异常总表明细行（二级用短名；写前按案号与现网已有明细跨源去重）。
+    to='t3'：写 T3 每日新增异常表（仅显式 --table t3 时使用；日常 T3 由 daily_diff.py 每日汇总维护）。
     """
     table = (cfg["feishu"].get("tables") or {}).get(to)
     if not table:
@@ -374,32 +416,59 @@ def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2") -> dict:
 
     rows = unsynced_events(conn, limit, table_id=table)
     if not rows:
-        return {"ok": True, "created": 0, "table": to}
+        return {"ok": True, "created": 0, "deduped": 0, "table": to}
 
     emap = _entity_map(conn)
+    remote_idx: dict[tuple[str, str, str], str] = {}
+    if to == "t2":
+        try:
+            remote_idx = fetch_t2_case_index(cfg)
+        except LarkError:
+            remote_idx = {}
+
     created = 0
+    deduped = 0
     for i in range(0, len(rows), 100):
         chunk = [_row_to_event(r) for r in rows[i : i + 100]]
-        recs = [
-            event_to_t2(ev, emap.get(ev["entity_name"]))
-            if to == "t2"
-            else event_to_t3(ev, emap.get(ev["entity_name"]))
-            for ev in chunk
-        ]
-        recs = [r for r in recs if r]
-        if not recs:
+        to_create: list[tuple[dict, dict]] = []
+        for ev in chunk:
+            rec = event_to_t2(ev, emap.get(ev["entity_name"])) if to == "t2" else event_to_t3(ev, emap.get(ev["entity_name"]))
+            if not rec:
+                continue
+            if to == "t2":
+                key = (
+                    str(rec.get("企业名称") or "").strip(),
+                    str(rec.get("事件二级") or "").strip(),
+                    str(rec.get("案号/文号") or "").strip(),
+                )
+                if key[2] and key in remote_idx:
+                    conn.execute(
+                        """INSERT OR REPLACE INTO feishu_sync(norm_key, record_id, table_name, synced_at)
+                           VALUES(?,?,?,?)""",
+                        (ev["norm_key"], remote_idx[key], table, now_iso()),
+                    )
+                    deduped += 1
+                    continue
+            to_create.append((ev, rec))
+        conn.commit()
+        if not to_create:
             continue
+        recs = [r for _, r in to_create]
         ids = _batch_create(cfg, to, recs)
-        for r, rid in zip(chunk, ids):
+        for (ev, rec), rid in zip(to_create, ids):
             conn.execute(
                 """INSERT OR REPLACE INTO feishu_sync(norm_key, record_id, table_name, synced_at)
                    VALUES(?,?,?,?)""",
-                (r["norm_key"], rid, table, now_iso()),
+                (ev["norm_key"], rid, table, now_iso()),
             )
+            if to == "t2":
+                key = (str(rec.get("企业名称") or "").strip(), str(rec.get("事件二级") or "").strip(),
+                       str(rec.get("案号/文号") or "").strip())
+                if key[2]:
+                    remote_idx.setdefault(key, rid)
             created += 1
         conn.commit()
-    return {"ok": True, "created": created, "table": to}
-
+    return {"ok": True, "created": created, "deduped": deduped, "table": to}
 
 def log_collect(conn, cfg: dict, run_id: str, stats: dict, started: str, ended: str,
                 entities: int = 0) -> dict:
@@ -435,10 +504,12 @@ def send_report(cfg: dict, run_id: str, stats: dict, events: list[dict]) -> dict
         lines.append(f"台账：{fs['base_url']}")
     text = "\n".join(lines)
 
+    target_args = (["--chat-id", fs["report_chat_id"]] if fs.get("report_chat_id")
+                   else ["--user-id", fs["report_user_id"]])
     d = _run(
         [
             "im", "+messages-send",
-            "--user-id", fs["report_user_id"],
+            *target_args,
             "--as", fs.get("identity", "user"),
             "--text", text,
         ]
@@ -452,7 +523,7 @@ def send_report(cfg: dict, run_id: str, stats: dict, events: list[dict]) -> dict
     rec = {
         "日期": _dt(now_iso()),
         "推送类型": "每日汇总",
-        "群/接收人": fs.get("report_user_id", ""),
+        "群/接收人": fs.get("report_chat_id") or fs.get("report_user_id", ""),
         "P0": by_level.get("P0", 0),
         "P1": by_level.get("P1", 0),
         "P2": by_level.get("P2", 0),
