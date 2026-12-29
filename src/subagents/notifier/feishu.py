@@ -328,8 +328,97 @@ def build_daily_t3_rows(events: list[dict], entity_map: dict[str, dict] | None =
     return rows
 
 
+def _extra_item_to_t3_rec(it: dict, day: str) -> dict | None:
+    """把 daily_diff 产出的计数/快照 diff 条目转为标准 T3 记录形态（供统一按公司聚合）。"""
+    name = str(it.get("企业名称") or it.get("entity_name") or "").strip()
+    if not name:
+        return None
+    cat = it.get("事件一级") or it.get("category") or "其他"
+    cat_v = cat[0] if isinstance(cat, list) and cat else str(cat)
+    sev = it.get("严重度") or it.get("level") or "P2"
+    sev_v = sev[0] if isinstance(sev, list) and sev else str(sev)
+    rec = {
+        "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
+        "企业名称": name,
+        "统一社会信用代码": str(it.get("统一社会信用代码") or ""),
+        "事件一级": _t3_category(cat_v),
+        "事件二级": str(it.get("事件二级") or "计数变动"),
+        "事件摘要": str(it.get("事件摘要") or "")[:900],
+        "变动前": str(it.get("变动前") or ""), "变动后": str(it.get("变动后") or ""),
+        "严重度": sev_v if sev_v in SEVERITIES else "P2",
+        "对我方影响": str(it.get("对我方影响") or "")[:400],
+        "建议动作": str(it.get("建议动作") or "")[:400],
+        "处置状态": "待确认",
+        "备注": str(it.get("备注") or "主源计数diff"),
+        "今日状态": ["有新增"],
+    }
+    return _clean(rec, T3_FIELDS | {"今日状态"})
+
+
+def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None = None,
+                         day: str = "", extra_items: list[dict] | None = None) -> list[dict]:
+    """registrar 唯一 T3 口径：本地明细事件 + daily_diff 计数diff 统一先展开为单条 T3 记录，再按公司聚合成一行。"""
+    entity_map = entity_map or {}
+    day = day or now_iso()[:10]
+    order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+    by_comp: dict[str, list[dict]] = {}
+
+    for ev in events or []:
+        if isinstance(ev.get("detail_json"), str) and "detail" not in ev:
+            ev = _row_to_event(ev)
+        name = ev.get("entity_name") or ""
+        if not name:
+            continue
+        rec = event_to_t3(ev, entity_map.get(name) or {})
+        rec.update({"日期": f"{day} 00:00", "新增日期": f"{day} 00:00", "今日状态": ["有新增"]})
+        by_comp.setdefault(name, []).append(rec)
+
+    for it in extra_items or []:
+        rec = _extra_item_to_t3_rec(it, day)
+        if rec:
+            by_comp.setdefault(rec["企业名称"], []).append(rec)
+
+    rows: list[dict] = []
+    for name in sorted(by_comp):
+        recs = by_comp[name]
+        if len(recs) == 1:
+            rows.append(_clean(recs[0], T3_FIELDS))
+            continue
+        def _t(r: dict, k: str) -> str:
+            v = r.get(k)
+            return v[0] if isinstance(v, list) and v else str(v or "")
+
+        cats = [_t(r, "事件一级") or "其他" for r in recs]
+        sevs = sorted((_t(r, "严重度") or "P2" for r in recs), key=lambda x: order.get(x, 9))
+        summaries = [str(r.get("事件摘要") or "") for r in recs if r.get("事件摘要")]
+        impacts = list(dict.fromkeys(_t(r, "对我方影响") for r in recs if _t(r, "对我方影响")))
+        actions = list(dict.fromkeys(_t(r, "建议动作") for r in recs if _t(r, "建议动作")))
+        cc = next((str(r.get("统一社会信用代码") or "") for r in recs if r.get("统一社会信用代码")), "")
+        rows.append(_clean({
+            "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
+            "企业名称": name, "统一社会信用代码": cc,
+            "今日状态": ["有新增"],
+            "事件一级": [_t3_category(cats[0]) if len(set(cats)) == 1 else "其他"],
+            "事件二级": f"当日多项新增（{len(recs)}项）",
+            "事件摘要": "；".join(f"{i + 1}) {s}" for i, s in enumerate(summaries))[:900],
+            "严重度": sevs[0] if sevs else "P2",
+            "对我方影响": "；".join(impacts)[:400], "建议动作": "；".join(actions)[:400],
+            "处置状态": "待确认", "备注": f"registrar 统一合并：当日新增 {len(recs)} 项（公司级汇总）",
+        }, T3_FIELDS))
+
+    if not rows:
+        rows.append({
+            "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
+            "企业名称": "今日无任何公司新增", "统一社会信用代码": "",
+            "今日状态": ["今日无新增"], "事件摘要": "今日无任何公司新增",
+            "备注": "每日记录：今日无任何公司新增",
+        })
+    return rows
+
+
 def replace_daily_t3(cfg: dict, day: str, events: list[dict],
-                     entity_map: dict[str, dict] | None = None) -> dict:
+                     entity_map: dict[str, dict] | None = None,
+                     extra_items: list[dict] | None = None) -> dict:
     """重写某日 T3 每日新增表：先删当日旧行，再按公司聚合写入。"""
     fs = cfg["feishu"]
     tid = (fs.get("tables") or {}).get("t3")
@@ -363,7 +452,7 @@ def replace_daily_t3(cfg: dict, day: str, events: list[dict],
             "--yes",
         ])
         deleted += len(chunk)
-    out_rows = build_daily_t3_rows(events, entity_map, day)
+    out_rows = build_merged_t3_rows(events, entity_map, day, extra_items)
     _batch_create(cfg, "t3", out_rows)
     return {"ok": True, "deleted": deleted, "created": len(out_rows),
             "companies": len({r.get("企业名称") for r in out_rows if "有新增" in (r.get("今日状态") or [])})}

@@ -293,7 +293,9 @@ class TestSlotsAndManualIngest(unittest.TestCase):
             det_cmd = " ".join(det[0][1])
             self.assertEqual(det_cmd.count("公司"), 12)  # 6 家公司 × 名称含 2 个“公司”
             dc = [n for n, _ in mod._slot_commands("diff-card", args, s)]
-            self.assertEqual(dc, ["daily_diff", "verify_daily", "supplement", "sync_t3", "daily_card"])
+            self.assertEqual(dc, ["daily_diff", "verify_daily", "supplement", "t1_primary", "register_t3", "daily_card"])
+            dd_cmd = next(c for n, c in mod._slot_commands("diff-card", args, s) if n == "daily_diff")
+            self.assertIn("--no-t3", " ".join(dd_cmd))
 
 
 if __name__ == "__main__":

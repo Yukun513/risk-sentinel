@@ -129,7 +129,8 @@ def collect_and_export(
     finally:
         conn.close()
 
-    new_norm_keys = [ev["norm_key"] for ev in (r.get("events") or []) if ev.get("norm_key")]
+    round_events = r.get("events") or []
+    new_norm_keys = [ev["norm_key"] for ev in round_events if ev.get("norm_key")]
     summary = {
         "source": "aiqicha",
         "run_id": r["run_id"],
@@ -141,11 +142,10 @@ def collect_and_export(
         "items": src_stat.get("items") or 0,
         "new_events": r["total_new"],
         "new_norm_keys": new_norm_keys,
-        "events": r.get("events") or [],
         "factor_totals": totals_by_ent,
         "feishu_written": False,
         "registrar_result": None,
-        "note": "默认纯采集产出；写表统一交给紫怡登记子 Agent（registrar_agent.register_events）",
+        "note": "交接包摘要仅含 new_norm_keys/factor_totals/计数摘要，完整事件存本地 SQLite；写表统一交 registrar",
     }
 
     if register:
@@ -155,7 +155,7 @@ def collect_and_export(
         try:
             day = (r.get("started_at") or "")[:10]
             reg = registrar_agent.register_events(
-                conn, cfg, summary["events"],
+                conn, cfg, round_events,
                 run_id=r["run_id"], day=day,
                 entities=orchestrator.load_entities(cfg["watchlist_path"]),
                 sources_ok=["aiqicha"] if src_stat.get("status") in ("ok", "partial") else [],

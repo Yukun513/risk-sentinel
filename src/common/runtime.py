@@ -51,7 +51,12 @@ def load_config(path: str | Path | None = None) -> dict:
     # 合并独立 secrets 文件（不入库），避免 Cookie 明文写入 runtime.json。
     # 优先级：环境变量 RISK_SECRETS_PATH > 配置文件 secrets_path > 配置文件同目录 secrets.json。
     sec_env = os.environ.get("RISK_SECRETS_PATH") or cfg.get("secrets_path")
-    sec_path = Path(sec_env) if sec_env else (p.parent / "secrets.json")
+    if sec_env:
+        sec_path = Path(sec_env)
+        if not sec_path.is_absolute():
+            sec_path = (REPO_ROOT / sec_path).resolve()
+    else:
+        sec_path = p.parent / "secrets.json"
     if sec_path.exists():
         try:
             sec = json.loads(sec_path.read_text(encoding="utf-8")) or {}

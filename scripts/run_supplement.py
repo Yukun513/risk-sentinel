@@ -74,9 +74,10 @@ def _cmd_for(source: str, entities: list[str], factors: list[str], delay: float)
     if source == "tyc_basic":
         return base + ["--refresh", "--entities", ent_csv]
     if source == "aiqicha_detail":
-        # 走爱企查纯采集器定向补采：只落本地库与观测并产出交接包，不写飞书表（写表归写表子 Agent）
+        # 定向补采：采集后显式 --register 委托 registrar 子 Agent 把本轮新事件写入 T2/T3/T6（T1 由主源收口步骤统一写），
+        # 避免补采事件已落 SQLite 但未被后续「仅同步本轮新事件」流程登记的问题。
         # 注：爱企查适配器每家固定跑轻量接口组，一次性刷新该主体全部爱企查因子
-        return base + ["--entities", ent_csv,
+        return base + ["--entities", ent_csv, "--register",
                        "--result-file", str(ROOT / "data" / "last_supplement_aiqicha.json")]
     if source in ("rmfygg", "pccz"):
         cmd = base + ["--source", source, "--entities", ent_csv]
@@ -153,31 +154,38 @@ def main() -> int:
             if args.dry_run:
                 continue
             r = subprocess.run(cmd, cwd=str(ROOT))
-            if r.returncode == 0:
+            sup_val, sup_note, sup_reg_failed = "", "", False
+            if r.returncode == 0 and src == "aiqicha_detail":
+                rf = ROOT / "data" / "last_supplement_aiqicha.json"
+                if rf.exists():
+                    try:
+                        sm = json.loads(rf.read_text(encoding="utf-8"))
+                        sup_val = str(sm.get("new_events") or 0)
+                        reg_res = sm.get("registrar_result") or {}
+                        if isinstance(reg_res, dict) and reg_res.get("ok") is False:
+                            sup_reg_failed = True
+                        sup_note = (f"爱企查定向补采并已交 registrar 入表：新事件 {sm.get('new_events')} 条，"
+                                    f"T2={reg_res.get('t2') if isinstance(reg_res, dict) else None}，"
+                                    f"T3={reg_res.get('t3') if isinstance(reg_res, dict) else None}"
+                                    "（T1 由主源收口步骤统一写），待交叉核验确认")
+                    except Exception as e:  # noqa: BLE001
+                        sup_note = f"爱企查补采退出码 0，读取 registrar 结果摘要失败：{str(e)[:80]}"
+            if r.returncode == 0 and not sup_reg_failed:
                 executed += 1
                 for tid in task_ids:
                     # 只标记本次实际覆盖到的实体对应任务；记录尝试，不改变 pending/conflict 状态
                     t = workflow.get_task(conn, tid)
                     if t and t["entity_name"] in ents and src in (t.get("trigger_sources") or []) \
                             and (t.get("status") == "pending"):
-                        note = f"定向补采已执行 {day}，待新事件/交叉源确认"
-                        val = ""
-                        if src == "aiqicha_detail":
-                            rf = ROOT / "data" / "last_supplement_aiqicha.json"
-                            if rf.exists():
-                                try:
-                                    sm = json.loads(rf.read_text(encoding="utf-8"))
-                                    val = str(sm.get("new_events") or 0)
-                                    note = (f"爱企查纯采集补采完成：新入库本地事件 {sm.get('new_events')} 条，"
-                                            "观测与交接包已落本地（未写飞书表），待写表子 Agent 入库及交叉核验确认")
-                                except Exception:
-                                    pass
                         workflow.apply_check(
                             conn, tid, src, "trigger", "no_data",
-                            value=val, note=note,
+                            value=sup_val,
+                            note=sup_note or f"定向补采已执行 {day}，待新事件/交叉源确认",
                         )
-            else:
+            elif r.returncode != 0:
                 print(f"  [error] {src} 补采脚本退出码 {r.returncode}，不标记已尝试")
+            else:
+                print(f"  [error] {src} registrar 写表失败，不标记已尝试，允许下轮重试")
         if manual_todo:
             out = ROOT / "data" / "manual" / "verification_todo.json"
             out.parent.mkdir(parents=True, exist_ok=True)
