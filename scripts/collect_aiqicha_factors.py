@@ -102,6 +102,8 @@ def collect_and_export(
     limit_entities: int | None = None,
     handoff_dir: Path | None = None,
     result_file: Path | None = None,
+    register: bool = False,
+    register_write_t1: bool = False,
 ) -> dict:
     cfg = load_config(cfg_path)
     st = settings(cfg_path)
@@ -134,10 +136,34 @@ def collect_and_export(
         "items": src_stat.get("items") or 0,
         "new_events": r["total_new"],
         "new_norm_keys": new_norm_keys,
+        "events": r.get("events") or [],
         "factor_totals": totals_by_ent,
         "feishu_written": False,
-        "note": "纯采集产出，未写任何飞书表；写表由写表子 Agent 读取 new_norm_keys 对应 events 与 factor_totals 决定",
+        "registrar_result": None,
+        "note": "默认纯采集产出；写表统一交给紫怡登记子 Agent（registrar_agent.register_events）",
     }
+
+    if register:
+        # 写表动作完全委托给紫怡的登记子 Agent（本模块不直接调用任何飞书写入接口）
+        from src.subagents.registrar import agent as registrar_agent
+        conn = dbm.connect(cfg["db_path"])
+        try:
+            day = (r.get("started_at") or "")[:10]
+            reg = registrar_agent.register_events(
+                conn, cfg, summary["events"],
+                run_id=r["run_id"], day=day,
+                entities=orchestrator.load_entities(cfg["watchlist_path"]),
+                sources_ok=["aiqicha"] if src_stat.get("status") in ("ok", "partial") else [],
+                stats=r.get("stats") or {},
+                started=r.get("started_at", ""), ended=r.get("ended_at", ""),
+                write_t2=True, write_t3=True,
+                write_t1=register_write_t1, log_t6=True,
+                dry_run=False,
+            )
+        finally:
+            conn.close()
+        summary["registrar_result"] = reg
+        summary["feishu_written"] = True
 
     hdir = handoff_dir or (ROOT / "data" / "collect_handoff")
     hdir.mkdir(parents=True, exist_ok=True)
@@ -159,6 +185,8 @@ def main() -> int:
     ap.add_argument("--entities", default="", help="只采这些企业（逗号分隔全称），空=全部")
     ap.add_argument("--limit-entities", type=int, default=0, help="只采前 N 家（联调用）")
     ap.add_argument("--result-file", default=None, help="把交接摘要额外写到指定 JSON 路径")
+    ap.add_argument("--register", action="store_true", help="采完后交由登记子 Agent（registrar）写表；默认不写表")
+    ap.add_argument("--register-t1", action="store_true", help="配合 --register 允许登记子 Agent 更新 T1（由其 sync_t1 默认策略控制）")
     args = ap.parse_args()
     entity_names = [s.strip() for s in args.entities.split(",") if s.strip()] or None
     res = collect_and_export(
@@ -166,6 +194,8 @@ def main() -> int:
         entity_names=entity_names,
         limit_entities=args.limit_entities or None,
         result_file=Path(args.result_file) if args.result_file else None,
+        register=args.register,
+        register_write_t1=args.register_t1,
     )
     return 0 if res["status"] in ("ok", "partial") else 2
 

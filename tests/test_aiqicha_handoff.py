@@ -80,3 +80,42 @@ class TestPureCollectionHandoff(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRegistrarDelegation(unittest.TestCase):
+    def test_register_flag_delegates_to_registrar_agent_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "test.db"
+            raw_path = tmp / "coverage_raw.json"
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript(dbm.SCHEMA)
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS aqc_factor_base (
+                  entity_name TEXT NOT NULL, factor_code TEXT NOT NULL,
+                  stock_total INTEGER DEFAULT 0, updated_at TEXT,
+                  PRIMARY KEY(entity_name, factor_code));
+                CREATE TABLE IF NOT EXISTS aqc_snapshot (
+                  entity_name TEXT PRIMARY KEY, open_status TEXT, pid TEXT,
+                  self_risk INTEGER, union_risk INTEGER);
+                """
+            )
+            conn.commit()
+            conn.close()
+            fake_ret = {
+                "run_id": "run-reg-1", "started_at": "2026-12-29 16:00:00", "ended_at": "2026-12-29 16:01:00",
+                "entities": 1, "total_new": 1,
+                "stats": {"aiqicha": {"status": "ok", "error": "", "items": 1}},
+                "events": [{"norm_key": "甲公司|aiqicha|x", "entity_name": "甲公司"}],
+            }
+            cfg = {"db_path": str(db_path), "watchlist_path": str(ROOT / "data" / "entities.json"), "feishu": {}}
+            with mock.patch.object(cfa, "load_config", return_value=cfg), \
+                 mock.patch.object(cfa, "settings", return_value={"raw_path": raw_path}), \
+                 mock.patch.object(cfa.orchestrator, "run", return_value=fake_ret), \
+                 mock.patch("src.subagents.registrar.agent.register_events", return_value={"ok": True, "processed": 1}) as m_reg, \
+                 mock.patch("src.subagents.notifier.feishu._run", side_effect=AssertionError("采集模块不得直调飞书")):
+                out = cfa.collect_and_export(entity_names=[], handoff_dir=tmp / "h", register=True, register_write_t1=False)
+                self.assertEqual(m_reg.call_count, 1)
+                self.assertEqual(m_reg.call_args.kwargs["write_t1"], False)
+                self.assertTrue(out["feishu_written"])
