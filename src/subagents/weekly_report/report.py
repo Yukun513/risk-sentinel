@@ -9,6 +9,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
+from src.subagents.normalizer.factors import FACTORS, default_impact_action, parse_factor
 from src.subagents.weekly_report.data import (
     as_text,
     date_of,
@@ -78,6 +79,16 @@ def _case_of(r: dict, company: str) -> str:
     return case or "—"
 
 
+def _factor_for_bucket(bucket: str):
+    f = parse_factor(bucket)
+    if f is not None:
+        return f
+    for cand in FACTORS.values():
+        if cand.short == bucket or cand.name == bucket:
+            return cand
+    return None
+
+
 def _company_phrase(name: str, rows: list[dict]) -> str:
     buckets = [event_bucket(r) for r in rows]
     if buckets and all(b == "终本" for b in buckets):
@@ -93,6 +104,13 @@ def _company_phrase(name: str, rows: list[dict]) -> str:
     for b in ("终本", "开庭", "裁判文书"):
         if cnt.get(b):
             parts.append(f"{TYPE_LABEL.get(b, b)} {cnt[b]} 起")
+    handled = {"终本", "开庭", "裁判文书"}
+    for b, n in cnt.most_common():
+        if b in handled:
+            continue
+        parts.append(f"{b} {n} 起")
+    if not parts:
+        return "新增重大事项"
     return "新增" + "、".join(parts)
 
 
@@ -134,16 +152,27 @@ def _company_event_rows(rows: list[dict]) -> str:
 
 
 def _impact_text(rows: list[dict]) -> str:
-    buckets = {event_bucket(r) for r in rows}
+    buckets = [event_bucket(r) for r in rows]
+    bset = set(buckets)
     parts = []
-    if "终本" in buckets:
+    if "终本" in bset:
         parts.append(
             "终本表示本次执行程序阶段性终结，未履行金额仍未清偿、可恢复执行；若我方对其享有债权或担保，需核实其可执行财产及我方查封顺位。"
         )
-    if "开庭" in buckets:
+    if "开庭" in bset:
         parts.append("新增开庭公告；金融借款、建设工程等案由可能形成或有负债或影响优先受偿权，需跟踪庭审结果。")
-    if "裁判文书" in buckets:
+    if "裁判文书" in bset:
         parts.append("新增裁判文书/法院公告，判决结果可能影响偿付义务与执行安排，具体金额以裁判文书为准。")
+    seen = set()
+    for b in buckets:
+        if b in ("终本", "开庭", "裁判文书") or b in seen:
+            continue
+        seen.add(b)
+        f = _factor_for_bucket(b)
+        if f is not None:
+            parts.append(f"{f.short}：{f.impact}。")
+        else:
+            parts.append(f"{b}：新增事项，需核实具体金额、相对方及对我方债权/担保/项目的影响。")
     if not parts:
         parts.append("新增事项需核实具体金额、相对方及对我方债权/担保/项目的影响。")
     parts.append("**关联项目/债权金额/担保方式待补。**")
@@ -151,18 +180,28 @@ def _impact_text(rows: list[dict]) -> str:
 
 
 def _action_text(rows: list[dict]) -> str:
-    buckets = {event_bucket(r) for r in rows}
+    buckets = [event_bucket(r) for r in rows]
+    bset = set(buckets)
     acts = []
-    if "终本" in buckets:
+    if "终本" in bset:
         cases = "、".join(sorted({_case_of(r, "") for r in rows if event_bucket(r) == "终本" and _case_of(r, "") != "—"}))
         acts.append(f"调取终本裁定（{cases}）及执行卷宗，核实申请执行人及我方债权关系，评估恢复执行/参与分配")
-    if "开庭" in buckets:
+    if "开庭" in bset:
         acts.append("跟踪开庭结果并调取裁判文书")
-    if "裁判文书" in buckets:
+    if "裁判文书" in bset:
         acts.append("调取裁判文书/公告，核实判决金额及担保/抵押")
+    seen = set()
+    for b in buckets:
+        if b in ("终本", "开庭", "裁判文书") or b in seen:
+            continue
+        seen.add(b)
+        f = _factor_for_bucket(b)
+        if f is not None:
+            acts.append(f.action)
     if not acts:
         acts.append("核实事件明细并评估对我方债权/担保/项目的影响")
-    return "；".join(acts)
+    # 去重保序
+    return "；".join(dict.fromkeys(x for x in acts if x))
 
 
 def _small_amount_note(rows: list[dict]) -> str:
@@ -232,37 +271,38 @@ def build_report(
         focus_parts.append(f"{short_name(name)} {len(rows)} 件终本金额仅 {_wan(sum(a for a in (_amt(r.get('涉及金额')) for r in rows) if a is not None))}，疑似批量小额案件，标「待核」")
     other_names = [short_name(n) for n, rows in by_company if not _small_amount_note(rows) and not all(event_bucket(r) == "终本" for r in rows)]
     if other_names:
-        focus_parts.append("、".join(other_names) + "为诉讼/裁判文书进展，金额尚未披露")
+        focus_parts.append("、".join(other_names) + "有新增事项，金额尚未披露")
     focus_text = "；".join(focus_parts) + "。" if focus_parts else "本周无重大金额事项。"
-
-    absent = []
-    all_buckets = {event_bucket(r) for r in events}
-    # 以事件二级粗判「无新增」
-    subs = " ".join(as_text(r.get("事件二级")) for r in events)
-    if "破产" not in subs:
-        absent.append("破产受理")
-    if "股权冻结" not in subs:
-        absent.append("股权冻结")
-    if "司法拍卖" not in subs:
-        absent.append("司法拍卖")
-    if "被执行人" not in subs:
-        absent.append("大额被执行")
-    absent_text = "、".join(absent) if absent else "无"
 
     lines: list[str] = []
     lines.append(f"# 关联企业重大事项变化周报（{start} ~ {end}）")
     lines.append("")
     lines.append("> 汇报：风险监测 Agent（待风控/法务复核） · 生成时间：" + generated_at)
     lines.append(f"> 统计周期：{start} 至 {end} · 数据截至 {generated_at}（北京时间）")
-    lines.append(f"> 监测范围：{len(t1_rows)} 家关联主体 · 数据来源：天眼查明细页、人民法院公告网、爱企查、合作主体风险监测台账")
+    lines.append(f"> 监测范围：{len(t1_rows)} 家关联主体 · 数据来源：合作主体风险监测台账（T1/T2/T3，采集来源见事件备注）")
     lines.append("")
     lines.append("## 一、本周结论与全景")
     lines.append("")
     lines.append(one_line)
     lines.append("")
     lines.append(f"- **变化数量**：本周窗口内 {len(window_records)} 条记录，去重后 **{n_events} 起事件**，其中 **P1 {n_p1} 起、P2 {n_p2} 起、P0 {n_p0} 起**。")
-    lines.append(f"- **变化性质**：终本案件 {type_cnt.get('终本', 0)} 起、裁判文书/法院公告 {type_cnt.get('裁判文书', 0)} 起、开庭公告 {type_cnt.get('开庭', 0)} 起。")
+    type_bits = "、".join(f"{b} {n} 起" for b, n in type_cnt.most_common()) if type_cnt else "无"
+    lines.append(f"- **变化性质**：{type_bits}。")
     lines.append(f"- **重点看**：{focus_text}")
+    absent = []
+    subs = " ".join(as_text(r.get("事件二级")) for r in events)
+    for label, kws in (
+        ("破产受理", ("破产", "重整", "清算")),
+        ("股权冻结", ("股权冻结",)),
+        ("司法拍卖", ("司法拍卖", "变卖")),
+        ("被执行人", ("被执行人", "执行")),
+        ("失信/限高", ("失信", "限制高消费", "限高")),
+        ("欠税", ("欠税",)),
+        ("经营异常", ("经营异常",)),
+    ):
+        if not any(k in subs for k in kws):
+            absent.append(label)
+    absent_text = "、".join(absent) if absent else "无"
     lines.append(f"- **本周无新增**：{absent_text}。")
     lines.append("- **待补**：相关主体的关联项目、债权金额、担保方式、责任跟进人多未录入，以下「对我方影响」为条件式判断，需业务/法务补录后定级。")
     lines.append("")
@@ -283,7 +323,7 @@ def build_report(
     lines.append("## 二、公司逐一说明")
     lines.append("")
     if not by_company:
-        lines.append("本周 31 家监测主体均无新增事件。")
+        lines.append(f"本周 {len(t1_rows)} 家监测主体均无新增事件。")
         lines.append("")
     for idx, (name, rows) in enumerate(by_company, 1):
         lv = _max_level(rows)
@@ -373,7 +413,7 @@ def build_report(
             c = case if case and "证明" not in case else "案号待核"
             bits.append(f"{d} {short_name(nm)}（{cause}，{c}）")
         lines.append("- **已排期开庭**：" + "；".join(bits) + "。")
-    lines.append(f"- **采集**：本次拉取 T1 {len(t1_rows)} 行、T2 {len(t2_rows)} 行；统计窗口内 {len(window_records)} 条记录，去重后 {n_events} 起；来源为天眼查明细页、人民法院公告网、爱企查。")
+    lines.append(f"- **采集**：本次拉取 T1 {len(t1_rows)} 行、T2 {len(t2_rows)} 行；统计窗口内 {len(window_records)} 条记录，去重后 {n_events} 起；来源见事件备注（多源采集）。")
     if t3_rows is not None:
         t3_in = [r for r in t3_rows if start <= date_of(r) <= end or start <= as_text(r.get("日期"))[:10] <= end]
         lines.append(f"- **风险总量信号**：T3 每日新增异常表窗口内 {len(t3_in)} 条" + ("，详见台账。" if t3_in else "。"))
@@ -393,7 +433,7 @@ def build_report(
     lines.append(f"| 有新增事件主体 | {n_companies} | 占 {(n_companies / len(t1_rows) * 100 if t1_rows else 0):.0f}% |")
     lines.append(f"| 新增记录 | {len(window_records)} 条 | T2 窗口记录 |")
     lines.append(f"| 去重后事件 | {n_events} 起 | P1 {n_p1} / P2 {n_p2} / P0 {n_p0} |")
-    lines.append(f"| 事件类型 | 终本 {type_cnt.get('终本', 0)} · 裁判文书/公告 {type_cnt.get('裁判文书', 0)} · 开庭 {type_cnt.get('开庭', 0)} | — |")
+    lines.append(f"| 事件类型 | {type_bits} | — |")
     lines.append(f"| 待核实 | {1 if small else 0} 项 | " + ("朗同类小额终本待核" if small else "—") + " |")
     lines.append(f"| 新增 P0 | {n_p0} | " + ("无" if n_p0 == 0 else "见公司逐一说明") + " |")
     lines.append("")

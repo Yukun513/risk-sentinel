@@ -207,8 +207,13 @@ def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict | 
             # risk_change 等无法归因到单一因子的总量信号不落 35 因子事件
             return None
     else:
-        # 未知源：仅在能识别为破产类时归入 27，否则不硬塞进 35 因子
-        if "破产" in title or "破" in nt:
+        # 未知源：带合法 factor_code 的直接归入对应 35 因子；否则仅在能识别为破产类时归入 27
+        explicit = parse_factor(str(extra.get("factor_code") or "")) if extra.get("factor_code") else None
+        if explicit is not None:
+            factor = explicit
+            level = str(extra.get("level") or "").upper() if str(extra.get("level") or "").upper() in ("P0", "P1", "P2", "P3") else explicit.level
+            sub_type = extra.get("sub_type") or nt or explicit.short
+        elif "破产" in title or "破" in nt:
             factor, sub_type, level = parse_factor("27"), nt or "破产公告", "P1"
         else:
             return None
@@ -257,7 +262,12 @@ def build_events(
         haystack = " ".join(
             [it.title or "", (it.extra or {}).get("tosend_people", "") or ""]
         )
-        ent = match_entity(haystack, entities) or match_entity(it.raw_text, entities)
+        # 优先用信用代码精确绑定主体，文本匹配只做兜底（欠税/冻结等明细标题常无公司全名）
+        cc = str((it.extra or {}).get("entity_credit_code") or (it.extra or {}).get("credit_code") or "").strip().upper()
+        ent = None
+        if cc:
+            ent = next((e for e in entities if str(e.get("credit_code") or "").strip().upper() == cc), None)
+        ent = ent or match_entity(haystack, entities) or match_entity(it.raw_text, entities)
         if not ent:
             continue
         ev = build_event(it, ent, cfg)

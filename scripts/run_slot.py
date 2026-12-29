@@ -62,14 +62,21 @@ def _py(script: str, *args: str) -> list[str]:
     return [PY, "-X", "utf8", str(ROOT / "scripts" / script), *args]
 
 
+def _cli(args, *rest: str) -> list[str]:
+    cmd = [PY, "-X", "utf8", "-m", "src.main_agent.cli"]
+    if args.config:
+        cmd += ["--config", args.config]
+    return cmd + list(rest)
+
+
 def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
     names = _names(s)
     common = ["--config", args.config] if args.config else []
     if slot == "session":
         return [("session", _py("check_sessions.py", *common))]
     if slot == "aiqicha":
-        # 爱企查适配器多因子采集（复用 aiqicha_adapter）（01-11 工商/异常 + 17/18 明细 + 20/21/22/23/26/27 风险动态 + 24/28/32）
-        # 写 T2 明细 + T1（01-10 累加 + 存量 max）+ T6，并回写观测供核验队列使用
+        # 走 aiqicha_adapter（保留 CDP Cookie/搜索兜底 + selfIntelData 风险动态），
+        # 只同步本轮新事件写 T2（防全局冲刷本地积压）+ T1 白名单策略 + T6 + 回写 coverage_raw 观测供核验队列使用
         return [
             ("aiqicha-factors", _py("collect_aiqicha_factors.py", "--feishu", *common)),
         ]

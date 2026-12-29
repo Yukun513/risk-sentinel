@@ -493,7 +493,7 @@ class TestAiqichaPureRequestsAndRiskIntel(unittest.TestCase):
             self.assertEqual(sess.headers["Cookie"], "BDUSS=cfg; PTOKEN=x")
             # 未配置 Cookie 字符串时回退原 profile 导出方式
             with mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[]):
-                self.assertIsNone(aiqicha_adapter.make_session({"sources": {}}))
+                with mock.patch.object(aiqicha_adapter, "export_cookies_cdp", return_value=[]), mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[]): self.assertIsNone(aiqicha_adapter.make_session({"sources": {}}))
             with mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[{"name": "BDUSS", "value": "prof_ck", "domain": ".baidu.com"}]):
                 sess2 = aiqicha_adapter.make_session(Path("some_profile"))
                 self.assertEqual(sess2.cookies.get("BDUSS", domain=".baidu.com"), "prof_ck")

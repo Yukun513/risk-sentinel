@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.common.runtime import REPO_ROOT
+from src.subagents.normalizer.factors import parse_factor
 from src.subagents.weekly_report import lark
 
 FACTOR_TOP_N = 3
@@ -117,6 +118,9 @@ def event_bucket(r: dict) -> str:
         return "开庭"
     if "裁判文书" in t or "法院公告" in t:
         return "裁判文书"
+    f = parse_factor(t)
+    if f is not None:
+        return f.short
     return t or "其他"
 
 
