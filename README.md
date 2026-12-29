@@ -139,8 +139,8 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
    - 表 ID / Base token / `--as` 身份不再写死，全部取自 `feishu.tables` / `feishu.base_token` / `feishu.identity`；
    - CDP 地址取自 `sources.cdp_url`（默认 `http://127.0.0.1:9222`，可被 `--cdp` 或 `RISK_CDP_URL` 覆盖）；
    - `run_daily.bat` 已改为按脚本所在目录定位仓库并运行新流水线（`cli run --feishu`），可用 `RISK_PYTHON` / `RISK_CONFIG` 覆盖解释器与配置路径；
-   - 注意口径：`register_coverage.py` 面向旧版「35 标签总表 / 查询核验表」，需显式传 `--t1-id/--t3-id`（或配 `feishu.tables.legacy_t1/legacy_t3`）；`apply_v2/v3`、`rebuild_base*` 为一次性改表/重建脚本（会改表删表），重建脚本默认**不删旧 Base**，只有显式设置 `RISK_OLD_BASE_TOKEN` 才删，且生成后需人工核对并把小写键 `tables` 同步回 `runtime.json`；
-   - 采集类旧脚本（`collect_commercial.py` 等）仍依赖 `data/coverage_raw.json` 和 CDP 浏览器登录态，与新 `RawItem` 流水线分开使用。
+   - 一次性建表/改表/旧表迁移脚本（`rebuild_base*.py`、`apply_v*_changes.py`、`register_coverage.py`）已于 2026-12-29 清理出库，避免误改/误删线上表；如需追溯可从 git 历史查看；
+   - 日常采集/比对旧脚本（`collect_commercial.py`、`daily_diff.py`、`update_t5_basic.py` 等）仍依赖 `data/coverage_raw.json` 和 CDP 浏览器登录态，与新 `RawItem` 流水线分开使用。
 5. **计划任务**：如曾注册 `Sentinel*` 计划任务，需手动核查残留：`schtasks /query /fo LIST | findstr Sentinel`。
 
 ## 9. 下一步

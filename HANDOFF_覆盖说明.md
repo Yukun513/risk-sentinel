@@ -39,6 +39,6 @@ tests/               test_mvp.py（8 个单测）
 
 1. **源数据库缺失**：`data/source/bankruptcy.db`（破产爬虫库）与 `data/source/ali_assets.db`（拍卖爬虫库）本机均无，她的代码原本指向 `E:\work_file\...`。需确认这两个库是否还在这台机器上，否则采集链路跑不出数据。
 2. **scripts/ 依赖 data/coverage_raw.json**：`daily_diff.py`、`register_coverage.py`、`update_t5_basic.py` 都读它，该文件被 gitignore 且仓库里没有。商业源采集链路目前无法运行，需先跑 `collect_commercial.py`（依赖 CDP 9222 已登录 Chrome）。
-3. **死代码**：`rebuild_base.py` / `rebuild_base_v2.py` / `rebuild_base_v3.py` / `apply_v2_changes.py` / `apply_v3_changes.py` 是一次性改表结构脚本；`register_coverage.py` 硬编码的 `tbl366VuoIaZaeNd` / `tbl2iJGytF63irTl` / `tblKibtEts0e8xOQ` 指向已不存在的旧 Base。
+3. **死代码（已清理）**：`rebuild_base.py` / `rebuild_base_v2.py` / `rebuild_base_v3.py` / `apply_v2_changes.py` / `apply_v3_changes.py` 为一次性改表结构脚本，`register_coverage.py` 面向已废弃旧 Base/旧表结构，均已于 2026-12-29 从仓库删除（git 历史可追溯）。
 4. **原调度未清理**：本机 schtasks 里仍有 10 个 Sentinel* 任务（SentinelPccz0930、SentinelRmfygg1030、SentinelAiqicha1130、SentinelDailyDigest 等），指向已删除的 `src/run_task.py`，会每日报错。需确认是否 `schtasks /delete` 清除。
 5. **README 声称的飞书 Base 与真实不同**：她 README 写 `https://your-tenant.feishu.cn/base/<BASE_TOKEN>` 且说 T1/T3/T6/T7，实际现网是 T1–T6 + 真实 tenant `vzyjg03bu3.feishu.cn`。
