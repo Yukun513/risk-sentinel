@@ -68,7 +68,7 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
     if slot == "session":
         return [("session", _py("check_sessions.py", *common))]
     if slot == "aiqicha":
-        # 爱企查适配器多因子采集（复用 aiqicha_adapter）（01-11 工商/异常 + 17/18 明细 + 20/22/23 风险动态 + 24/28/32 + 26/27 破产动态）
+        # 爱企查适配器多因子采集（复用 aiqicha_adapter）（01-11 工商/异常 + 17/18 明细 + 20/21/22/23/26/27 风险动态 + 24/28/32）
         # 写 T2 明细 + T1（01-10 累加 + 存量 max）+ T6，并回写观测供核验队列使用
         return [
             ("aiqicha-factors", _py("collect_aiqicha_factors.py", "--feishu", *common)),

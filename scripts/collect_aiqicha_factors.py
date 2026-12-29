@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """爱企查多因子生产采集入口（供定时槽位与触发式定向补采调用，直接复用 aiqicha_adapter）。
 
-能力口径 = 第三版 16 因子 + selfIntelData 风险动态补充（共覆盖 21 个因子）：
+能力口径 = 第三版 16 因子 + selfIntelData 风险动态补充（共覆盖 22 个因子编号）：
 - 01–09 工商字段/名单快照 diff + 10 经营状态 openStatus diff（T1 默认白名单累加）；
 - 11 经营异常、24 股权冻结、28 股权出质明细新增 + 存量计数（T1 按 stock_policy=max 更新）；
 - 17 立案（filinginfoAjax）、18 开庭（opennoticeAjax）免费明细增量：写 T2 明细与 T6，
