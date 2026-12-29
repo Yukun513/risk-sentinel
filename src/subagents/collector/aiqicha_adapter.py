@@ -630,5 +630,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
         if ent_sub_errs:
             errs.append(f"{name}: " + "; ".join(ent_sub_errs))
 
+    if conn is not None:
+        conn.commit()
     status = "ok" if not errs else ("partial" if ok_n else "failed")
     return CollectResult("aiqicha", items, status, "; ".join(errs)[:800])
