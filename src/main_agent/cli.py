@@ -113,6 +113,39 @@ def cmd_sync_t1(args) -> int:
     return 0
 
 
+def cmd_daily(args) -> int:
+    """主 Agent 生产日流程：采集 → 登记子 Agent（研判+填表）→ 产出子 Agent（卡片）。"""
+    sources = [s.strip() for s in args.sources.split(",") if s.strip()] if args.sources else None
+    r = orchestrator.run_daily_flow(
+        mode=args.mode, sources=sources, cfg_path=args.config,
+        limit_entities=args.limit_entities or None,
+        publish_card=not args.no_card, write_tables=not args.no_tables, dry_run=args.dry_run,
+    )
+    run = r["run"]
+    reg = r["register"]
+    print(f"daily run_id={run['run_id']} mode={run['mode']} entities={run['entities']} new={run['total_new']}")
+    for name, st in run["stats"].items():
+        print(f"  [{name}] status={st.get('status')} items={st.get('items')} matched={st.get('matched')} new={st.get('new_events')}")
+    print(f"register: processed={reg.get('processed')} new={reg.get('new_events')} "
+          f"t2={reg.get('t2')} t3={reg.get('t3')} t1={(reg.get('t1') or {}).get('updated') if isinstance(reg.get('t1'), dict) else None} "
+          f"t6={(reg.get('t6') or {}).get('created') if isinstance(reg.get('t6'), dict) else None} errors={reg.get('errors')}")
+    if r.get("card"):
+        c = r["card"]
+        print(f"card: message_id={c.get('message_id')} companies={c.get('companies')} no_new={c.get('no_new')} mode={c.get('mode')}")
+    return 0
+
+
+def cmd_card(args) -> int:
+    """产出子 Agent：单独发送每日卡片。"""
+    from src.subagents.output import agent as output_agent
+
+    cfg = load_config(args.config)
+    res = output_agent.send_daily_card(cfg, day=args.day or None, dry_run=args.dry_run)
+    print(f"card: day={res.get('day')} companies={res.get('companies')} no_new={res.get('no_new')} "
+          f"message_id={res.get('message_id')} dry_run={res.get('dry_run', False)}")
+    return 0
+
+
 def cmd_weekly(args) -> int:
     r = orchestrator.run_weekly(
         week=args.week, start=args.start, end=args.end,
@@ -267,6 +300,20 @@ def main() -> int:
     rt = sub.add_parser("route", help="查看 35 因子的主源/交叉源/触发式补采矩阵")
     rt.add_argument("--json", action="store_true")
     rt.set_defaults(func=cmd_route)
+
+    d = sub.add_parser("daily", help="主 Agent 生产日流程：采集→登记子 Agent→产出子 Agent（卡片）")
+    d.add_argument("--mode", default="production")
+    d.add_argument("--sources", default="", help="逗号分隔采集源；空=默认适配器")
+    d.add_argument("--limit-entities", type=int, default=0)
+    d.add_argument("--no-card", action="store_true", help="不发每日卡片")
+    d.add_argument("--no-tables", action="store_true", help="只采集研判，不写飞书台账")
+    d.add_argument("--dry-run", action="store_true", help="只采集与研判，不写表不发卡片")
+    d.set_defaults(func=cmd_daily)
+
+    cd = sub.add_parser("card", help="产出子 Agent：发送每日卡片")
+    cd.add_argument("--day", default="")
+    cd.add_argument("--dry-run", action="store_true")
+    cd.set_defaults(func=cmd_card)
 
     args = p.parse_args()
     return args.func(args)

@@ -1,0 +1,113 @@
+# -*- coding: utf-8 -*-
+"""产出子 Agent：每日风险卡片 + 周报生成/发布/发群。
+
+输入：飞书 T3（每日新增异常）+ T1/T2（周报数据）；
+产出：风控哨兵群每日卡片、周报 Markdown/图表/飞书文档/群链接。
+"""
+from __future__ import annotations
+
+import json
+from datetime import date
+
+from src.common.timeutil import now_cst
+from src.subagents.weekly_report import agent as weekly_agent
+from src.subagents.weekly_report import lark
+
+
+def _as_text(v) -> str:
+    if isinstance(v, list):
+        return "、".join(_as_text(x) for x in v if x not in (None, ""))
+    if v is None:
+        return ""
+    return str(v)
+
+
+def fetch_t3_today(cfg: dict, day: str | None = None) -> list[dict]:
+    fs = cfg["feishu"]
+    tables = fs.get("tables") or {}
+    tid = tables.get("t3") or tables.get("T3")
+    if not tid:
+        raise lark.LarkError("未配置 tables.t3")
+    day = day or now_cst().strftime("%Y-%m-%d")
+    out: list[dict] = []
+    offset = 0
+    while True:
+        d = lark.run([
+            "base", "+record-list", "--base-token", fs["base_token"], "--table-id", tid,
+            "--as", fs.get("identity", "user"), "--limit", "200", "--offset", str(offset),
+            "--format", "json",
+        ], timeout=120).get("data") or {}
+        cols = d.get("fields") or []
+        rows = d.get("data") or []
+        if not rows:
+            break
+        for row in rows:
+            out.append({c: row[i] for i, c in enumerate(cols)})
+        if len(rows) < 200:
+            break
+        offset += len(rows)
+    return [r for r in out if _as_text(r.get("日期"))[:10] == day]
+
+
+def build_daily_card(rows: list[dict], day: str | None = None) -> dict:
+    day = day or now_cst().strftime("%Y-%m-%d")
+    news = [r for r in rows if "有新增" in _as_text(r.get("今日状态"))]
+    if news:
+        lines = []
+        for r in news:
+            sev = _as_text(r.get("严重度"))
+            lines.append(
+                f"**{_as_text(r.get('企业名称'))}**｜{sev}\n"
+                f"{_as_text(r.get('事件摘要'))}\n"
+                f"新增日期：{_as_text(r.get('新增日期'))[:10]}"
+            )
+        md = "\n\n".join(lines)
+        title = f"企业风险日报 · {day}｜{len(news)} 家公司有新增"
+        template = "red"
+    else:
+        md = "今日无任何公司新增。"
+        title = f"企业风险日报 · {day}"
+        template = "green"
+    card = {
+        "config": {"wide_screen_mode": True},
+        "header": {"title": {"tag": "plain_text", "content": title}, "template": template},
+        "elements": [{"tag": "markdown", "content": md}],
+    }
+    return {"title": title, "markdown": md, "card": card, "companies": len(news),
+            "no_new": not news, "day": day}
+
+
+def send_daily_card(cfg: dict, day: str | None = None, dry_run: bool = False) -> dict:
+    day = day or date.today().isoformat()
+    rows = fetch_t3_today(cfg, day)
+    payload = build_daily_card(rows, day)
+    if dry_run:
+        return {"ok": True, "dry_run": True, **{k: payload[k] for k in ("title", "markdown", "companies", "no_new", "day")}}
+    fs = cfg["feishu"]
+    target = (["--chat-id", fs["report_chat_id"]] if fs.get("report_chat_id")
+              else ["--user-id", fs["report_user_id"]])
+    identity = fs.get("identity", "user")
+    try:
+        r = lark.run([
+            "im", "+messages-send", *target, "--as", identity,
+            "--msg-type", "interactive", "--content", json.dumps(payload["card"], ensure_ascii=False),
+        ], timeout=120)
+        mid = ((r.get("data") or {}).get("message_id") or "")
+        return {"ok": True, "message_id": mid, "mode": "interactive", **{k: payload[k] for k in ("title", "markdown", "companies", "no_new", "day")}}
+    except Exception:  # noqa: BLE001  interactive 失败回退 markdown
+        r = lark.run([
+            "im", "+messages-send", *target, "--as", identity, "--markdown",
+            f"**{payload['title']}**\n\n{payload['markdown']}",
+        ], timeout=120)
+        mid = ((r.get("data") or {}).get("message_id") or "")
+        return {"ok": True, "message_id": mid, "mode": "markdown", **{k: payload[k] for k in ("title", "markdown", "companies", "no_new", "day")}}
+
+
+def run_weekly(**kwargs) -> dict:
+    """产出子 Agent 的周报入口：委托 weekly_report 子 Agent 生成/发布/发群。"""
+    return weekly_agent.run(**kwargs)
+
+
+def record_output(kind: str, result: dict) -> None:
+    """可选：记录产出日志（不做失败阻断）。"""
+    print(f"[output:{kind}] {json.dumps({k: result.get(k) for k in ('ok', 'message_id', 'doc_url', 'companies', 'no_new', 'day')}, ensure_ascii=False)}")
