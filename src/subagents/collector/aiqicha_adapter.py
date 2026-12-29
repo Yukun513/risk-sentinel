@@ -10,10 +10,13 @@
   首扫只建基线不产事件；之后新增明细产 list_add 事件，明细接口拿不到的新增计数产 stock_delta 兜底。
 - 32 对外投资：basicAllData 的 investRecordData.total 写入存量计数表供 T1 更新。
 
-重要防假数据规则：
+重要防假数据与防串主体规则：
 1. /detail/*Ajax 必须带 aqc_ssr = base64(毫秒时间戳 + 'cal110' + UA)、Zx-Open-Url、Referer，
    否则服务端 status=0 却返回随机无关企业的蜜罐数据。
-2. 每次回写快照前必须核对 basicData.unifiedCode 与清单 credit_code 一致；不一致直接判失败，绝不写快照/事件。
+2. 搜索匹配支持 expected_cc：存在同名企业时优先选 regNo == credit_code 的主体，
+   避免误配已注销的同名公司（2026-12-29 陕西大江置业实测案例）。
+3. 每次回写快照前必须核对 basicData.unifiedCode 与清单 credit_code 一致；不一致直接判失败，绝不写快照/事件。
+4. collect 结束自行 commit 本地快照事务（独立调用本适配器也会落盘）。
 """
 from __future__ import annotations
 
