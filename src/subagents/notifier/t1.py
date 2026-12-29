@@ -39,7 +39,7 @@ SOURCE_COVERED_CODES: dict[str, set[str]] = {
     "bankruptcy": {"26", "27"},
     "rmfygg": {"17", "18", "19", "20", "25", "26", "27"},
     "aiqicha": {"01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
-                "11", "24", "28", "32"},
+                "11", "17", "18", "24", "28", "32"},
     "auction": {"25"},
 }
 
@@ -60,6 +60,12 @@ def _num(v) -> int:
         return int(float(v))
     except Exception:  # noqa: BLE001
         return 0
+
+
+def _norm_case_no(v) -> str:
+    s = str(v or "").strip()
+    s = "".join(s.split())
+    return s.replace("（", "(").replace("）", ")")
 
 
 def fetch_t1_records(cfg: dict) -> list[dict]:
@@ -150,7 +156,7 @@ def plan_t1_updates(
     cc_to_name = {(e.get("credit_code") or "").strip(): e["name"] for e in local_entities if e.get("credit_code")}
 
     # 本地事件（按来源过滤）
-    sql = "SELECT norm_key, entity_name, credit_code, subcategory, level, source, created_at FROM events"
+    sql = "SELECT norm_key, entity_name, credit_code, subcategory, level, source, case_no, created_at FROM events"
     ev_rows = [dict(r) for r in conn.execute(sql).fetchall()]
     if sources is not None:
         src_set = set(sources)
@@ -219,8 +225,16 @@ def plan_t1_updates(
         ]
 
         if mode == "accumulate":
+            # 同企业同因子同案号跨源去重（如 rmfygg 公告与爱企查开庭/立案明细指同一案件只计 1 次）；
+            # 被去重的同案 norm_key 仍写入 applied_by_rid 标记为已处理，避免下轮被单独补加。
+            seen_case_keys: set[tuple] = set()
             for r in pending_acc:
                 code = r["_factor_code"]
+                cn = _norm_case_no(r.get("case_no"))
+                gkey = ("case", code, cn) if len(cn) >= 6 else ("nk", r["norm_key"])
+                if gkey in seen_case_keys:
+                    continue
+                seen_case_keys.add(gkey)
                 if code in covered_codes or sources is None:
                     new_vals[code] = new_vals[code] + 1
             smap_all = _stock_map(conn, ent_name) or _stock_map(conn, t1_name)

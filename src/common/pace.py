@@ -26,6 +26,8 @@ class PaceState:
     daily_limit: int = 60
     conn: object | None = None
     day: str = ""
+    interval_overrides: dict[str, float] = field(default_factory=dict)
+    limit_overrides: dict[str, int] = field(default_factory=dict)
     _last_query: dict[str, float] = field(default_factory=dict)
     _invalid_streak: dict[str, int] = field(default_factory=dict)
     query_count: dict[str, int] = field(default_factory=dict)
@@ -47,8 +49,9 @@ class PaceState:
         if channel not in PACED_CHANNELS:
             return
         last = self._last_query.get(channel)
+        interval = self.interval_overrides.get(channel, self.interval_sec)
         if last is not None:
-            remain = self.interval_sec - (time.monotonic() - last)
+            remain = interval - (time.monotonic() - last)
             if remain > 0:
                 time.sleep(remain)
         self._last_query[channel] = time.monotonic()
@@ -73,7 +76,8 @@ class PaceState:
         return self._invalid_streak.get(channel, 0) >= self.max_consecutive_invalid
 
     def quota_left(self, channel: str) -> int:
-        return max(0, self.daily_limit - self.query_count.get(channel, 0))
+        limit = self.limit_overrides.get(channel, self.daily_limit)
+        return max(0, limit - self.query_count.get(channel, 0))
 
     def notes(self, channel: str) -> dict:
         return {

@@ -163,7 +163,12 @@ def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict | 
     nt = extra.get("announcement_type", "")
     sub_type = ""  # 更细颗粒度的原始节点/事项，保存在 detail.sub_type 供追溯
 
-    if item.source in ("bankruptcy", "pccz"):
+    if item.source == "pccz" and extra.get("factor_code") in ("26", "27"):
+        # 公开案件库结构化类型直接指定（1 破产审查→26，2 破产案件→27）
+        factor = parse_factor(extra["factor_code"])
+        level = factor.level
+        sub_type = extra.get("sub_type") or nt or factor.short
+    elif item.source in ("bankruptcy", "pccz"):
         sub_type, level = classify_bankruptcy(title, nt)
         factor = parse_factor("26" if sub_type == "破产申请审查" else "27")
     elif item.source == "rmfygg":

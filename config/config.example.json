@@ -17,7 +17,9 @@
     "query_interval_sec": 20,
     "stop_after_consecutive_invalid": 2,
     "daily_limit": 60,
-    "aiqicha_sub_interval_sec": 3
+    "aiqicha_sub_interval_sec": 3,
+    "interval_overrides_sec": {"pccz": 4},
+    "daily_limit_overrides": {"pccz": 200}
   },
   "levels": {
     "p0_keywords": [

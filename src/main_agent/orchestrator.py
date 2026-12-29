@@ -100,6 +100,8 @@ def _pace_from_cfg(cfg: dict, conn=None, today: str = "") -> PaceState:
         daily_limit=int(p.get("daily_limit", 60)),
         conn=conn,
         day=today,
+        interval_overrides={k: float(v) for k, v in (p.get("interval_overrides_sec") or {}).items()},
+        limit_overrides={k: int(v) for k, v in (p.get("daily_limit_overrides") or {}).items()},
     )
 
 

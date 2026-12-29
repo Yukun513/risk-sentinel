@@ -169,21 +169,29 @@ class TestPaceAndPerPageWait(unittest.TestCase):
 
     def test_pccz_pages_are_paced_and_counted(self):
         html_item = (
-            '<li class="clearfix"><a title="朗基地产集团有限公司破产受理公告" '
-            'href="/pcajxxw/pcgg/ggxq?id={id}">x</a>'
-            '<span class="ajlx">破产受理</span><span class="date">2026-12-20</span></li>'
+            '<li class="clearfix"><h4 class="cbt"><a title="（2026）川01破22号" '
+            'href="gkajxq?id={id}&lx=0">（2026）川01破22号</a></h4>'
+            '<span class="ajlx">破产案件</span><span class="date">2026-12-20</span></li>'
         )
         page1 = "".join(html_item.format(id=f"{i:040x}") for i in range(10))
         page2 = "".join(html_item.format(id=f"{i+100:040x}") for i in range(10))
         page3 = ""
         pages = {1: page1, 2: page2, 3: page3}
         pace = PaceState(interval_sec=0, daily_limit=60)
-        with mock.patch.object(pccz_adapter, "_fetch_page", side_effect=lambda name, pg: pages[pg]), \
+        with mock.patch.object(pccz_adapter, "_fetch_case_page", side_effect=lambda name, pg: pages[pg]), \
              mock.patch.object(pace, "wait", wraps=pace.wait) as w:
-            items = pccz_adapter.search_company(ENT["name"], pace=pace)
+            items = pccz_adapter.search_cases(ENT["name"], pace=pace)
         self.assertEqual(len(items), 20)
         self.assertEqual(w.call_count, 3)  # 每一页（含最后一页空页）都过限频
         self.assertEqual(pace.quota_left("pccz"), 57)
+
+    def test_pace_overrides_per_channel(self):
+        p = PaceState(interval_sec=20, daily_limit=60,
+                      interval_overrides={"pccz": 0}, limit_overrides={"pccz": 200})
+        self.assertEqual(p.quota_left("pccz"), 200)
+        self.assertEqual(p.quota_left("rmfygg"), 60)
+        p.query_count["pccz"] = 80
+        self.assertEqual(p.quota_left("pccz"), 120)
 
 
 class TestClassificationAndOrchestration(unittest.TestCase):

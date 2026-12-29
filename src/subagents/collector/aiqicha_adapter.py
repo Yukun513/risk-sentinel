@@ -8,6 +8,10 @@
 - 09 实控人变更：详情页 suspectholder（疑似实控人）平台脱敏值快照 diff（P1，注明需人工复核）
 - 11 经营异常、24 股权冻结、28 股权出质：/details/*Ajax 当前明细列表 + 存量 total
   首扫只建基线不产事件；之后新增明细产 list_add 事件，明细接口拿不到的新增计数产 stock_delta 兜底。
+- 17 立案信息（filinginfoAjax）、18 开庭公告（opennoticeAjax）：免费明细接口（免签名头已实测可用），
+  同样首扫建基线、后续新增明细逐条产 list_add 事件（非存量因子，T1 按 accumulate 累加；
+  T1 侧另按归一化案号跨源去重，避免与 rmfygg 同一案件重复加数）。
+  注：17/18 的爱企查 total 虽同步落 aqc_factor_base 备查，但因不在 STOCK_FACTOR_CODES 中，不会触发 max 覆盖。
 - 32 对外投资：basicAllData 的 investRecordData.total 写入存量计数表供 T1 更新。
 
 重要防假数据与防串主体规则：
@@ -81,10 +85,14 @@ CREATE TABLE IF NOT EXISTS aqc_factor_items (
 );
 """
 
+# 列表型明细规格：(factor_code, label, endpoint)；11/24/28 属 STOCK_FACTOR_CODES 存量因子，
+# 17/18 为非存量因子（仅首扫建基线 + 后续新增明细累加，不用 total 覆盖 T1）。
 STOCK_LIST_SPECS = [
     ("11", "经营异常", "abnormalAjax"),
     ("24", "股权冻结", "stockFreezeAjax"),
     ("28", "股权出质", "equityPledgeAjax"),
+    ("17", "立案信息", "filinginfoAjax"),
+    ("18", "开庭公告", "opennoticeAjax"),
 ]
 
 BIZ_DIFF_SPECS = [
@@ -358,10 +366,16 @@ def _short_diff_title(factor_short: str, before: str, after: str, name: str, lim
 
 
 def _item_key(code: str, item: dict) -> str:
-    for k in ("dataId", "id", "itemId", "stockId"):
+    for k in ("dataId", "filingInfoId", "id", "itemId", "stockId"):
         if item.get(k):
             return str(item[k])
     return hashlib.sha1(json.dumps(item, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _clean_val(v: Any) -> str:
+    """清洗字符串值；爱企查无数据常以 '-' / '--' 占位，统一归空防脏案号/标题。"""
+    s = "" if v is None else str(v).strip()
+    return "" if s in ("-", "--") else s
 
 
 def _item_summary(code: str, item: dict) -> str:
@@ -372,7 +386,33 @@ def _item_summary(code: str, item: dict) -> str:
         return f"出质人:{pledgor} 质权人:{pawnee} 状态:{st}".strip()
     if code == "24":
         return " ".join(str(item.get(k)) for k in ("executor", "equityAmount", "freezeStartDate") if item.get(k))[:120]
+    if code == "17":
+        parts = [_clean_val(item.get("caseNumber")), _clean_val(item.get("court")), _clean_val(item.get("date"))]
+        return " ".join(p for p in parts if p)[:120]
+    if code == "18":
+        parts = [_clean_val(item.get("caseNo")), _clean_val(item.get("court")),
+                 _clean_val(item.get("hearingDate")), _clean_val(item.get("caseReason"))]
+        return " ".join(p for p in parts if p)[:120]
     return " ".join(str(v) for v in list(item.values())[:6] if isinstance(v, (str, int)) and len(str(v)) < 60)[:120]
+
+
+def _detail_event_fields(code: str, item: dict | None, day: str) -> tuple[str, str, str, str]:
+    """从列表项提取 (occur_date, case_no, court, title_detail)，供 list_add 事件透传结构化字段。"""
+    item = item or {}
+    if code == "17":
+        case_no = _clean_val(item.get("caseNumber"))
+        court = _clean_val(item.get("court"))
+        occur = _clean_val(item.get("date"))[:10] or day
+        detail_txt = " ".join(x for x in (case_no, court) if x) or "新增立案"
+        return occur, case_no, court, detail_txt
+    if code == "18":
+        case_no = _clean_val(item.get("caseNo"))
+        court = _clean_val(item.get("court"))
+        hd = _clean_val(item.get("hearingDate"))
+        occur = hd[:10] or day
+        detail_txt = " ".join(x for x in (hd, case_no, court) if x) or "新增开庭"
+        return occur, case_no, court, detail_txt
+    return day, "", "", ""
 
 
 def collect(cfg: dict, entities: list[dict], pace: PaceState,
@@ -566,8 +606,11 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
             complete_list = len(page_items) >= total
 
             cur_keys: dict[str, str] = {}
+            item_by_key: dict[str, dict] = {}
             for it in page_items:
-                cur_keys[_item_key(code, it)] = _item_summary(code, it)
+                k0 = _item_key(code, it)
+                cur_keys[k0] = _item_summary(code, it)
+                item_by_key[k0] = it
 
             if conn is not None and prev_stock is not None:
                 known_rows = conn.execute(
@@ -579,10 +622,16 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                     new_keys = [k for k in cur_keys if k not in known_keys]
                     for k in new_keys[:20]:
                         s = cur_keys[k]
+                        occur_d, cno, court_s, detail_txt = _detail_event_fields(code, item_by_key.get(k), day)
+                        if code in ("17", "18"):
+                            title_s = f"{label}：{detail_txt}｜{name}"
+                        else:
+                            title_s = f"{label}新增：{s}｜{name}"
                         items.append(RawItem(
                             source="aiqicha", source_id=next_sid(f"aqc_add{code}", k),
-                            title=f"{label}新增：{s}｜{name}",
-                            occur_date=day, url=f"{SITE}/company_detail_{pid}",
+                            title=title_s,
+                            occur_date=occur_d, url=f"{SITE}/company_detail_{pid}",
+                            case_no=cno, court=court_s,
                             raw_text=f"{name} 新增{label}记录：{s}",
                             extra={"announcement_type": label, "change_type": "list_add",
                                    "factor_code": code, "before": str(prev_stock), "after": str(total)},
