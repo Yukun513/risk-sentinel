@@ -81,6 +81,8 @@ C:/Python314/python -X utf8 -m src.main_agent.cli route
 C:/Python314/python -X utf8 -m src.main_agent.cli verify --status pending
 C:/Python314/python -X utf8 -m src.main_agent.cli verify --supplement
 C:/Python314/python -X utf8 scripts/verify_daily.py --sources tyc
+C:/Python314/python -X utf8 scripts/run_supplement.py --dry-run
+C:/Python314/python -X utf8 scripts/run_supplement.py
 ```
 
 > 生产解释器为 `C:\Python314\python`（已装 requests / playwright）。bash 默认 python 无 requests，测试务必用完整路径。

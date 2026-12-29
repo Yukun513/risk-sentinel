@@ -17,6 +17,14 @@ import argparse
 from common_cfg import settings
 
 RAW = None
+FACTOR_EP = {
+    "11": "abnormalAjax",
+    "24": "stockFreezeAjax",
+    "28": "equityPledgeAjax",
+    "17": "judicialAjax",
+    "18": "judicialAjax",
+}
+ALL_EPS = ("abnormalAjax", "stockFreezeAjax", "equityPledgeAjax", "changeRecordData", "judicialAjax")
 
 
 def session_from_cdp(cdp_url):
@@ -67,19 +75,31 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
     ap.add_argument("--cdp", default=None)
+    ap.add_argument("--entities", default="", help="只补采这些公司（逗号分隔）；空=全部")
+    ap.add_argument("--factors", default="", help="只请求这些因子对应的明细接口（逗号分隔，如 24,28）；空=全部")
     args = ap.parse_args()
+    only_entities = {x.strip() for x in (args.entities or "").replace("，", ",").split(",") if x.strip()}
+    codes = [x.strip().upper().lstrip("L").zfill(2)
+             for x in (args.factors or "").replace("，", ",").split(",") if x.strip()]
+    eps = ALL_EPS
+    if codes:
+        picked = {FACTOR_EP[c] for c in codes if c in FACTOR_EP}
+        eps = tuple(e for e in ALL_EPS if e in picked)
+
     st = settings(args.config)
     RAW = st["raw_path"]
     raw = json.loads(RAW.read_text(encoding="utf-8"))
     s = session_from_cdp(args.cdp or st["cdp_url"])
     n = 0
     for name, rec in raw.items():
+        if only_entities and name not in only_entities:
+            continue
         aq = rec.get("aiqicha") or {}
         pid = aq.get("pid")
         if not pid:
             continue
         det = rec.setdefault("aiqicha_details", {})
-        for ep in ("abnormalAjax", "stockFreezeAjax", "equityPledgeAjax", "changeRecordData", "judicialAjax"):
+        for ep in eps:
             det[ep] = get(s, ep, pid)
             time.sleep(1.2)
         n += 1

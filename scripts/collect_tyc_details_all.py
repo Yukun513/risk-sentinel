@@ -2,6 +2,7 @@
 """为其余公司补天眼查司法/经营风险明细，替换 T2 汇总行为逐条事件。"""
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import re
@@ -27,6 +28,44 @@ IDENTITY = _S["identity"]
 CDP_URL = _S["cdp_url"]
 COVERED = {"开庭公告", "限制高消费", "终本案件", "被执行人", "立案信息", "询价评估", "欠税公告",
            "股权冻结", "股权出质", "严重违法失信", "失信被执行人", "破产案件", "经营异常"}
+
+# 因子编号 → 天眼查明细页事件类型（用于定向补采时只取指定因子的明细）
+FACTOR_TYPES = {
+    "11": ("经营异常",),
+    "12": ("严重违法失信",),
+    "14": ("欠税公告",),
+    "17": ("立案信息",),
+    "18": ("开庭公告",),
+    "19": ("法院公告",),
+    "20": ("被执行人",),
+    "21": ("失信被执行人",),
+    "22": ("限制高消费",),
+    "23": ("终本案件",),
+    "24": ("股权冻结",),
+    "25": ("法院公告", "询价评估"),
+    "27": ("破产案件",),
+    "28": ("股权出质",),
+    "16": ("询价评估",),
+}
+
+
+def _norm_codes(s: str) -> list[str]:
+    out = []
+    for x in (s or "").replace("，", ",").split(","):
+        x = x.strip().upper().lstrip("L")
+        if x:
+            out.append(x.zfill(2))
+    return out
+
+
+def _typ_matches(typ: str, codes: list[str]) -> bool:
+    if not codes:
+        return True
+    for c in codes:
+        for k in FACTOR_TYPES.get(c, ()):
+            if typ == k or typ.startswith(k):
+                return True
+    return False
 
 
 def _cmd():
@@ -58,7 +97,7 @@ def date_of(s):
     return m.group(0) if m else ""
 
 
-def parse_tables(tables, name, code, status):
+def parse_tables(tables, name, code, status, only_factors=None):
     rows = []
     seen = set()
     for t in tables:
@@ -105,6 +144,8 @@ def parse_tables(tables, name, code, status):
                 typ = "欠税公告"; dt = date_of(c[5]); summ = f"{c[1]}｜{c[4]}"; case = ""; court = c[4]; amt = num(c[2]); sev = "P1"
             else:
                 continue
+            if not _typ_matches(typ, only_factors or []):
+                continue
             key = f"{typ}|{case}|{dt}|{summ[:50]}"
             if key in seen:
                 continue
@@ -124,8 +165,17 @@ def parse_tables(tables, name, code, status):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--entities", default="", help="只补采这些公司（逗号分隔）；空=全部")
+    ap.add_argument("--factors", default="", help="只解析/替换这些因子编号（逗号分隔，如 20,24,28）；空=全部类型")
+    args = ap.parse_args()
+    only_entities = {x.strip() for x in (args.entities or "").replace("，", ",").split(",") if x.strip()}
+    only_factors = _norm_codes(args.factors)
     raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
     ents = json.loads((ROOT / "data/entities.json").read_text(encoding="utf-8"))
+    if only_entities:
+        ents = [e for e in ents if e.get("name") in only_entities]
     pw = sync_playwright().start()
     b = pw.chromium.connect_over_cdp(CDP_URL)
     ctx = b.contexts[0]
@@ -160,15 +210,15 @@ def main():
             print("ERR", name, str(ex)[:120], flush=True)
             continue
         print("parsing", name, "tables", len(tables), flush=True)
-        details = parse_tables(tables, name, code, status)
-        # delete existing summary rows for covered types
+        details = parse_tables(tables, name, code, status, only_factors=only_factors)
+        # delete existing summary rows for covered types（定向补采时只替换本次因子对应的类型）
         flt = json.dumps({"logic": "and", "conditions": [["企业名称", "==", name]]}, ensure_ascii=False)
         r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--filter-json", flt, "--limit", "200", "--format", "json")
         data = r["data"]; f = data["fields"]; idx = {k: i for i, k in enumerate(f)}
         del_ids = []
         for rid, row in zip(data["record_id_list"], data["data"]):
             typ = row[idx.get("事件二级", -1)] if "事件二级" in idx else None
-            if typ in COVERED:
+            if typ in COVERED and _typ_matches(typ, only_factors):
                 del_ids.append(rid)
         if details and del_ids:
             lark("base", "+record-delete", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--json", json.dumps({"record_id_list": del_ids}), "--yes")

@@ -185,5 +185,64 @@ class TestVerifyDailyScript(unittest.TestCase):
                 conn.close()
 
 
+class TestRunSupplementScript(unittest.TestCase):
+    def test_dry_run_and_attempt_marking(self):
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("run_supplement", ROOT / "scripts" / "run_supplement.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg = {
+                "db_path": str(tmp / "risk.db"),
+                "evidence_dir": str(tmp / "ev"),
+                "raw_dir": str(tmp / "raw"),
+                "watchlist_path": str(tmp / "entities.json"),
+                "sources": {"cdp_url": "http://127.0.0.1:9222"},
+            }
+            cfg_p = tmp / "runtime.json"
+            cfg_p.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            conn = dbm.connect(cfg["db_path"])
+            try:
+                workflow.record_observation(conn, "甲公司", "24", "tyc", 2, day="2026-12-29")
+                r = workflow.record_observation(conn, "甲公司", "24", "tyc", 3, day="2026-12-30")
+                tid = r["task_id"]
+                self.assertTrue(tid)
+            finally:
+                conn.close()
+            mod.ROOT = tmp
+            # 造一个占位的脚本路径：dry-run 只打印命令不执行
+            old_argv = sys.argv
+            try:
+                sys.argv = ["run_supplement.py", "--config", str(cfg_p), "--day", "2026-12-30",
+                            "--dry-run", "--sources", "tyc_detail,manual_gsxt"]
+                mod.main()
+                # 非 dry-run：mock 子进程成功，应记录 trigger/no_data 尝试且任务仍 pending
+                sys.argv = ["run_supplement.py", "--config", str(cfg_p), "--day", "2026-12-30",
+                            "--sources", "tyc_detail,manual_gsxt"]
+                fake = mock.Mock(returncode=0)
+                with mock.patch.object(mod.subprocess, "run", return_value=fake) as mr:
+                    mod.main()
+                self.assertTrue(mr.called)
+            finally:
+                sys.argv = old_argv
+            conn = dbm.connect(cfg["db_path"])
+            try:
+                t = workflow.get_task(conn, tid)
+                self.assertEqual(t["status"], "pending")
+                chk = conn.execute(
+                    "SELECT result FROM verification_checks WHERE task_id=? AND source='tyc_detail' AND role='trigger'",
+                    (tid,),
+                ).fetchone()
+                self.assertIsNotNone(chk)
+                self.assertEqual(chk[0], "no_data")
+            finally:
+                conn.close()
+            todo = json.loads((tmp / "data" / "manual" / "verification_todo.json").read_text(encoding="utf-8"))
+            self.assertIn("manual_gsxt", todo["sources"])
+            self.assertIn("甲公司", todo["sources"]["manual_gsxt"]["entities"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 """P0 明细补采：pccz + rmfygg + 爱企查明细接口，逐条写入 T2（去重）。"""
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import shutil
@@ -133,7 +134,20 @@ def aiqicha_lists():
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--source", default="all", choices=["all", "pccz", "rmfygg", "aiqicha"],
+                    help="只跑指定官方/明细源；all=全部")
+    ap.add_argument("--entities", default="", help="只补采这些公司（逗号分隔）；空=全部")
+    ap.add_argument("--delay", type=float, default=0.0, help="每家公司之间的额外间隔秒数")
+    args = ap.parse_args()
+    only_entities = {x.strip() for x in (args.entities or "").replace("，", ",").split(",") if x.strip()}
+    do_pccz = args.source in ("all", "pccz")
+    do_rmfy = args.source in ("all", "rmfygg")
+    do_aqc = args.source in ("all", "aiqicha")
     ents = json.loads((ROOT / "data/entities.json").read_text(encoding="utf-8"))
+    if only_entities:
+        ents = [e for e in ents if e.get("name") in only_entities]
     raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
     sess = requests.Session(); sess.headers.update({"User-Agent": UA, "Referer": "https://rmfygg.court.gov.cn/web/rmfyportal/noticeinfo"})
 
@@ -152,7 +166,7 @@ def main():
                 str(row[idx.get("事件日期")] or "")[:10],
             ))
 
-    aqc = aiqicha_lists()
+    aqc = aiqicha_lists() if do_aqc else {}
     new_rows = []
     for e in ents:
         name = e["name"]; rec = raw.get(name) or {}
@@ -165,14 +179,14 @@ def main():
                 return
             keys.add(k); new_rows.append(row)
 
-        for p in pccz_search(name):
+        for p in (pccz_search(name) if do_pccz else []):
             k = ("破产案件公告", p["id"], p["date"])
             add({"企业名称": name, "统一社会信用代码": code, "当前存续状态": status, "主体类别": ["朗基系"], "与我方关系": ["自有托管"],
                  "事件日期": (p["date"] + " 00:00") if p["date"] else "", "事件一级": ["破产"], "事件二级": f"破产公告（{p['type']}）",
                  "事件摘要": p["title"][:200], "法院/机关": p["court"], "严重度": ["P0"],
                  "对我方影响": "可能影响债权申报/受偿顺序", "建议动作": "核实案号、法院与债权申报截止日",
                  "原文链接": p["url"], "处置状态": ["待确认"], "备注": "官方源：破产网"}, k)
-        for x in rmfygg_search(sess, name):
+        for x in (rmfygg_search(sess, name) if do_rmfy else []):
             typ = x["type"] or "法院公告"
             cat = "破产" if ("破产" in typ or "清算" in typ) else "司法执行"
             k = (f"法院公告（{typ}）", x["uuid"], x["date"])
@@ -204,6 +218,8 @@ def main():
                      "案号/文号": it.get("licenseNumber") or "", "严重度": ["P1"], "对我方影响": "股权已出质，处置/优先权可能受影响",
                      "建议动作": "核实质权人与出质登记", "原文链接": "https://aiqicha.baidu.com" + (it.get("detailUrl") or ""),
                      "处置状态": ["待确认"], "备注": "爱企查 equityPledgeAjax"}, k)
+        if args.delay:
+            time.sleep(args.delay)
     print("new rows", len(new_rows))
     for i in range(0, len(new_rows), 200):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
