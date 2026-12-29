@@ -168,7 +168,7 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
 4. **本地源库缺失**：`data/source/{bankruptcy.db, ali_assets.db}` 不存在，`bankruptcy` / `auction` 两个 db 型适配器默认不启用（`orchestrator.DEFAULT_SOURCES` 只含在线三源）。
 5. **T7 未建**：`config.runtime.json` 的 `tables.t7` 为空，`send_report` 会跳过写 T7，不抛错。
 6. **`scripts/` 统一从 `config/runtime.json` 读配置**（公共模块 `scripts/common_cfg.py`）：
-   - `run_daily.bat` 走主流水线 `cli run --feishu`，可用 `RISK_PYTHON` / `RISK_CONFIG` 覆盖解释器与配置路径；
+   - 三源流水线走独立脚本 `run_sentinel_collectors.bat`（`cli run --feishu`，可用 `RISK_PYTHON` / `RISK_CONFIG` 覆盖解释器与配置路径）；**MR 不改动 `scripts/run_daily.bat`**（保持与目标 `main` 完全一致），避免覆盖本机已扩展但未提交的「天眼查刷新 → 官方明细 → `daily_diff` T3 → T3 转 T2 行动树 → 每日卡片」6 步链路；
    - 一次性建表/改表/旧表迁移脚本已于 2026-12-29 清理出库（git 历史可追溯）；
    - 旧商业脚本 `collect_commercial.py` / `collect_tyc_basic.py` / `daily_diff.py` / `update_t5_basic.py` 依赖 `data/coverage_raw.json` 与 CDP（取自 `common_cfg` 的 `cdp_url`）：`collect_commercial.py` 抓商业源计数、`collect_tyc_basic.py` 抓基础信息与股东清洗、`daily_diff.py` 负责 T3 每日汇总；本 MR 完整保留 `6fdad9c` 的 `daily_diff.py` 汇总逻辑、`collect_tyc_details_all.py`（天眼查 `/sifa` `/jingxian` 明细抓 T2）与 `collect_official_details.py`（官方+爱企查明细写 T2），仅将其 Base token / 表 ID / CDP 地址改为从 `common_cfg`（`config/runtime.json`）读取，消除表 ID 硬编码。
    - `daily_card.py`（每日卡片发「风控哨兵群」）与 `weekly_report/publisher.py` 来自 `c6a4e3e`：`daily_card.py` 的 T3 表 ID 改为 `common_cfg.require_table(_S, 't3')` 读取并兼容 `lark-cli` 分页日志头 JSON 解析；`send_report`/`send_text` 发送目标合并为「配置 `feishu.report_chat_id` 则用 `--chat-id` 发群，否则用 `--user-id` 发 `report_user_id`」（避免把 `ou_...` 传给 `--chat-id`），`--as` 沿用 `feishu.identity`。

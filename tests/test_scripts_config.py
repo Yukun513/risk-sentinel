@@ -24,8 +24,8 @@ class TestScriptsHardcodingFree(unittest.TestCase):
             if p.suffix in (".py", ".bat"):
                 self.assertIsNone(pat.search(p.read_text(encoding="utf-8")), f"hardcoded tbl id in {p}")
 
-    def test_run_daily_bat_has_no_fixed_drive_or_work_file(self):
-        txt = (ROOT / "scripts" / "run_daily.bat").read_text(encoding="utf-8")
+    def test_run_sentinel_bat_has_no_fixed_drive_or_work_file(self):
+        txt = (ROOT / "scripts" / "run_sentinel_collectors.bat").read_text(encoding="utf-8")
         self.assertNotIn("E:\\", txt)
         self.assertNotIn("work_file", txt.lower())
 
