@@ -63,7 +63,9 @@ def main():
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--config", default=None)
     ap.add_argument("--cdp", default=None)
+    ap.add_argument("--entities", default="", help="只补采这些公司（逗号分隔）；空=全部")
     args = ap.parse_args()
+    only_entities = {x.strip() for x in (args.entities or "").replace("，", ",").split(",") if x.strip()}
     st = settings(args.config)
     raw_path = st["raw_path"]
     raw = json.loads(raw_path.read_text(encoding="utf-8"))
@@ -73,6 +75,8 @@ def main():
     page = ctx.new_page()
     n = 0
     for name, rec in raw.items():
+        if only_entities and name not in only_entities:
+            continue
         if rec.get("tyc_basic") and not args.refresh:
             continue
         try:

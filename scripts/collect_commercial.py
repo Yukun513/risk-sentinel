@@ -141,12 +141,16 @@ def main():
     ap.add_argument("--refresh", action="store_true", help="强制重新采集已有数据")
     ap.add_argument("--config", default=None)
     ap.add_argument("--cdp", default=None)
+    ap.add_argument("--entities", default="", help="只采集这些公司（逗号分隔）；空=全部")
     args = ap.parse_args()
+    only_entities = {x.strip() for x in (args.entities or "").replace("，", ",").split(",") if x.strip()}
     global OUT
     st = settings(args.config)
     OUT = st["raw_path"]
     ents = json.loads(st["watchlist_path"].read_text(encoding="utf-8"))
     names = [e["name"] for e in ents]
+    if only_entities:
+        names = [n for n in names if n in only_entities]
     if args.limit:
         names = names[: args.limit]
     sites = [s.strip() for s in args.sites.split(",") if s.strip()]

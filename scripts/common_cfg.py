@@ -37,6 +37,7 @@ def settings(config_path: str | Path | None = None) -> dict:
         "tables": fs.get("tables") or {},
         "identity": fs.get("identity") or "user",
         "base_url": fs.get("base_url") or "",
+        "db_path": cfg["db_path"],
         "watchlist_path": Path(cfg["watchlist_path"]),
         "cdp_url": src.get("cdp_url") or os.environ.get("RISK_CDP_URL") or DEFAULT_CDP_URL,
         "raw_path": _under_root(cfg.get("coverage_raw_path") or "data/coverage_raw.json"),

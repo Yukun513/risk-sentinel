@@ -28,6 +28,7 @@ from src.subagents.collector import (
 )
 from src.subagents.normalizer.events import build_events
 from src.subagents.rules.engine import apply_rules
+from src.subagents.verifier import workflow as verifier_workflow
 
 
 class _LiveAdapter:
@@ -131,6 +132,7 @@ def run(
     picked = sources or DEFAULT_SOURCES
     stats: dict[str, dict] = {}
     all_events: list[dict] = []
+    new_events: list[dict] = []
     today = started[:10]
 
     for name in picked:
@@ -164,6 +166,7 @@ def run(
             if dbm.insert_event(conn, ev):
                 new_n += 1
                 all_events.append(ev)
+                new_events.append(ev)
         stats[name] = {
             "status": res.status,
             "error": res.error,
@@ -173,8 +176,21 @@ def run(
             "duplicates": len(events) - new_n,
             "pace": pace.notes(name),
         }
+        # 多源核验：记录本轮观测，变动/冲突/新事件自动进入核验队列；核验失败不阻断采集
+        try:
+            verifier_workflow.record_events(conn, events, run_id=run_id, day=today, cfg=cfg)
+            stats[name]["verification"] = "ok"
+        except Exception as e:  # noqa: BLE001
+            stats[name]["verification"] = f"error: {e}"
         touch_source_state(conn, name, res.status, res.error, len(res.items))
         conn.commit()
+
+    try:
+        ids = verifier_workflow.record_new_events(conn, new_events, run_id=run_id, day=today, cfg=cfg)
+        verif_meta = {"new_event_tasks": len(ids)}
+    except Exception as e:  # noqa: BLE001
+        verif_meta = {"error": str(e)}
+    conn.commit()
 
     ended = now_iso()
     total_new = sum(s.get("new_events", 0) for s in stats.values())
@@ -194,6 +210,7 @@ def run(
         "stats": stats,
         "total_new": total_new,
         "events": all_events,
+        "verification": verif_meta,
     }
 
 

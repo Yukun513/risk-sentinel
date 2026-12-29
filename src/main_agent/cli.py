@@ -14,6 +14,7 @@ from src.common.runtime import load_config
 from src.common import db as dbm
 from src.main_agent import orchestrator
 from src.subagents.notifier import feishu, t1 as t1_mod
+from src.subagents.verifier import routing as verifier_routing, workflow as verifier_workflow
 
 
 def cmd_run(args) -> int:
@@ -131,6 +132,59 @@ def cmd_weekly(args) -> int:
     return 0
 
 
+def cmd_route(args) -> int:
+    cfg = load_config(args.config)
+    rows = verifier_routing.matrix_rows(cfg)
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    print("因子\t层级\t主源\t交叉源\t触发式补采源")
+    for r in rows:
+        print(f"{r['name']}\t{r['tier']}\t{','.join(r['primary']) or '-'}\t"
+              f"{','.join(r['cross']) or '-'}\t{','.join(r['trigger']) or '-'}")
+    problems = verifier_routing.validate_routes(verifier_routing.merged_routes(cfg))
+    if problems:
+        print("路由问题:", "; ".join(problems))
+        return 1
+    return 0
+
+
+def cmd_verify(args) -> int:
+    cfg = load_config(args.config)
+    conn = dbm.connect(cfg["db_path"])
+    try:
+        if args.apply:
+            tid, source, role, result = args.apply
+            status = verifier_workflow.apply_check(
+                conn, tid, source, role, result, value=args.value or "", note=args.note or "",
+            )
+            print(f"{tid}: status={status}")
+            return 0
+        if args.resolve:
+            tid, status = args.resolve
+            t = verifier_workflow.resolve_task(conn, tid, status, resolution=args.note or "")
+            print(f"{tid}: status={t['status']} resolution={t['resolution']}")
+            return 0
+        if args.supplement:
+            plan = verifier_workflow.supplement_plan(conn, status=args.status or "pending")
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+            return 0
+        st = verifier_workflow.stats(conn)
+        print(f"verification tasks: by_status={st['by_status']} by_reason={st['by_reason']}")
+        tasks = verifier_workflow.list_tasks(
+            conn, status=args.status or None, entity_name=args.entity or None,
+            reason=args.reason or None, limit=args.limit,
+        )
+        for t in tasks:
+            print(f"  {t['task_id']} [{t['status']}/{t['reason']}] {t['entity_name']} | "
+                  f"{t['factor_code']} {t['detail'].get('factor_name', '')} | "
+                  f"primary={','.join(t['primary_sources'])} cross={','.join(t['cross_sources'])} "
+                  f"trigger={','.join(t['trigger_sources'])}")
+        return 0
+    finally:
+        conn.close()
+
+
 def cmd_stats(args) -> int:
     cfg = load_config(args.config)
     conn = dbm.connect(cfg["db_path"])
@@ -192,6 +246,24 @@ def main() -> int:
     w.add_argument("--send", action="store_true", help="发布后发送飞书链接消息（需同时 --publish）")
     w.add_argument("--offline", action="store_true", help="使用本地缓存的 T1/T2 数据，不拉飞书")
     w.set_defaults(func=cmd_weekly)
+
+    vs = sub.add_parser("verify", help="查看/登记多源核验任务与触发式补采清单")
+    vs.add_argument("--status", default=None, help="按任务状态过滤：pending/verified/conflict/human_review/dismissed")
+    vs.add_argument("--entity", default=None, help="按主体名称过滤")
+    vs.add_argument("--reason", default=None, help="按原因过滤：daily_change/cross_discrepancy/new_event")
+    vs.add_argument("--limit", type=int, default=50)
+    vs.add_argument("--supplement", action="store_true", help="输出按触发源聚合的待补采清单")
+    vs.add_argument("--apply", nargs=4, metavar=("TASK_ID", "SOURCE", "ROLE", "RESULT"),
+                    help="登记一次核验结果：result=confirmed/no_data/mismatch/error")
+    vs.add_argument("--resolve", nargs=2, metavar=("TASK_ID", "STATUS"),
+                    help="人工改任务状态：verified/conflict/human_review/dismissed/pending")
+    vs.add_argument("--value", default="", help="--apply 的核验值")
+    vs.add_argument("--note", default="", help="--apply/--resolve 的备注")
+    vs.set_defaults(func=cmd_verify)
+
+    rt = sub.add_parser("route", help="查看 35 因子的主源/交叉源/触发式补采矩阵")
+    rt.add_argument("--json", action="store_true")
+    rt.set_defaults(func=cmd_route)
 
     args = p.parse_args()
     return args.func(args)
