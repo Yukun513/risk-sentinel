@@ -89,6 +89,7 @@ class TestFieldWhitelist(unittest.TestCase):
 
     def test_t3_downgrades_credit_category(self):
         ev = self._ev()
+        ev["subcategory"] = "非标准信用类测试事件"  # 不映射到具体因子，专测信用一级保留/降级
         ev["category"] = "信用"
         rec = F.event_to_t3(ev, ENT)
         # T3 现网无「信用」选项，必须降级为「其他」
@@ -97,6 +98,7 @@ class TestFieldWhitelist(unittest.TestCase):
 
     def test_t2_keeps_credit_category(self):
         ev = self._ev()
+        ev["subcategory"] = "非标准信用类测试事件"  # 不映射到具体因子，专测信用一级保留/降级
         ev["category"] = "信用"
         self.assertEqual(F.event_to_t2(ev, ENT)["事件一级"], "信用")
 
