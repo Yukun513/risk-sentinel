@@ -1,33 +1,39 @@
 # -*- coding: utf-8 -*-
-"""爱企查（aiqicha.baidu.com）在线适配器 —— 查询型，纯 requests + 登录 cookie。
+"""爱企查（aiqicha.baidu.com）在线适配器 —— requests + 登录 cookie + aqc_ssr 签名。
 
-移植自哨兵 collectors/aiqicha.py，改造为「只采集、只产出 RawItem」：
+覆盖 T1 35 因子中爱企查可支撑的部分：
+- 10 经营状态变更：openStatus 快照 diff（P0）
+- 01–08 工商字段/名单变更：basicAllDataAjax + directors/shares 列表快照 diff
+  （免费账号工商变更记录明细列表 remainCount=0 不开放，用当前值快照 diff 替代）
+- 09 实控人变更：详情页 suspectholder（疑似实控人）平台脱敏值快照 diff（P1，注明需人工复核）
+- 11 经营异常、24 股权冻结、28 股权出质：/details/*Ajax 当前明细列表 + 存量 total
+  首扫只建基线不产事件；之后新增明细产 list_add 事件，明细接口拿不到的新增计数产 stock_delta 兜底。
+- 32 对外投资：basicAllData 的 investRecordData.total 写入存量计数表供 T1 更新。
 
-监控语义（总量 delta，因免费账号查不到司法明细）：
-  每家企业每轮取 (self_risk, union_risk, open_status)，与本地快照 aqc_snapshot 比对：
-  - open_status 变更（存续→注销/吊销/迁出）→ status_change
-  - self_risk 变化 → risk_change（明细归因需 VIP，卡片注明）
-  - 无变化 → 只更新快照，不产事件
-
-⚠️ 快照写在本地 risk_monitor.db 的 aqc_snapshot 表，由本适配器负责读写。
-这是唯一需要写本地库的适配器，因为 delta 必须跨运行比对。
-
-cookie 来源：Playwright 持久 profile（chrome-profiles/aiqicha）。
-headless 会被百度「调试窗口」检测拦截，但 requests+cookie 完全畅通。
+重要防假数据规则：
+1. /detail/*Ajax 必须带 aqc_ssr = base64(毫秒时间戳 + 'cal110' + UA)、Zx-Open-Url、Referer，
+   否则服务端 status=0 却返回随机无关企业的蜜罐数据。
+2. 每次回写快照前必须核对 basicData.unifiedCode 与清单 credit_code 一致；不一致直接判失败，绝不写快照/事件。
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
 from src.common.pace import PaceState
+from src.common.timeutil import now_cst, now_iso
 
 from .base import CollectResult, RawItem
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+
+SITE = "https://aiqicha.baidu.com"
 
 SNAPSHOT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS aqc_snapshot (
@@ -39,16 +45,95 @@ CREATE TABLE IF NOT EXISTS aqc_snapshot (
   reg_no TEXT,
   updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS aqc_biz_snapshot (
+  entity_name TEXT PRIMARY KEY,
+  credit_code TEXT DEFAULT '',
+  pid TEXT DEFAULT '',
+  ent_name TEXT DEFAULT '',
+  reg_addr TEXT DEFAULT '',
+  scope TEXT DEFAULT '',
+  reg_capital TEXT DEFAULT '',
+  paidin_capital TEXT DEFAULT '',
+  legal_person TEXT DEFAULT '',
+  directors TEXT DEFAULT '[]',
+  shareholders TEXT DEFAULT '[]',
+  suspect_holder TEXT DEFAULT '',
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS aqc_factor_base (
+  entity_name TEXT NOT NULL,
+  factor_code TEXT NOT NULL,
+  stock_total INTEGER DEFAULT 0,
+  updated_at TEXT,
+  PRIMARY KEY(entity_name, factor_code)
+);
+CREATE TABLE IF NOT EXISTS aqc_factor_items (
+  entity_name TEXT NOT NULL,
+  factor_code TEXT NOT NULL,
+  item_key TEXT NOT NULL,
+  summary TEXT DEFAULT '',
+  is_active INTEGER DEFAULT 1,
+  updated_at TEXT,
+  PRIMARY KEY(entity_name, factor_code, item_key)
+);
 """
+
+STOCK_LIST_SPECS = [
+    ("11", "经营异常", "abnormalAjax"),
+    ("24", "股权冻结", "stockFreezeAjax"),
+    ("28", "股权出质", "equityPledgeAjax"),
+]
+
+BIZ_DIFF_SPECS = [
+    ("01", "ent_name", "text"),
+    ("02", "reg_addr", "text"),
+    ("03", "scope", "text"),
+    ("04", "reg_capital", "text"),
+    ("05", "paidin_capital", "text"),
+    ("06", "legal_person", "text"),
+    ("07", "directors", "set"),
+    ("08", "shareholders", "set"),
+    ("09", "suspect_holder", "text"),
+]
 
 
 def _profile_dir(cfg: dict) -> Path:
-    p = cfg.get("sources", {}).get("aiqicha_profile") or "chrome-profiles/aiqicha"
-    return Path(p)
+    return Path(cfg.get("sources", {}).get("aiqicha_profile") or "chrome-profiles/aiqicha")
+
+
+def _sub_interval(cfg: dict) -> float:
+    return float((cfg.get("pace") or {}).get("aiqicha_sub_interval_sec", 3.0))
+
+
+def _ts(today: str) -> str:
+    """today 可能只传 YYYY-MM-DD（orchestrator 传入日期），统一补齐到秒级时间戳防同日幂等冲突。"""
+    if today and len(today) >= 19:
+        return today[:19]
+    if today and len(today) == 10:
+        return f"{today} {now_cst().strftime('%H:%M:%S')}"
+    return now_iso()[:19]
+
+
+def _short_label(code: str) -> str:
+    from src.subagents.normalizer.factors import FACTORS
+    return FACTORS[code].short
+
+
+def _ajax_headers(pid: str, extra: dict | None = None) -> dict:
+    ts = int(time.time() * 1000)
+    open_url = f"{SITE}/company_detail_{pid}"
+    h = {
+        "X-Requested-With": "XMLHttpRequest",
+        "Zx-Open-Url": open_url,
+        "Referer": open_url,
+        "aqc_ssr": base64.b64encode(f"{ts}cal110{UA}".encode("utf-8")).decode("ascii"),
+    }
+    if extra:
+        h.update(extra)
+    return h
 
 
 def export_cookies(profile: Path) -> list[dict]:
-    """从 Playwright 持久 profile 导出登录 cookie（含 BDUSS）。"""
     from playwright.sync_api import sync_playwright
 
     profile.mkdir(parents=True, exist_ok=True)
@@ -58,7 +143,7 @@ def export_cookies(profile: Path) -> list[dict]:
     )
     try:
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto("https://aiqicha.baidu.com/", timeout=45000, wait_until="domcontentloaded")
+        page.goto(f"{SITE}/", timeout=45000, wait_until="domcontentloaded")
         page.wait_for_timeout(3000)
         return ctx.storage_state().get("cookies", [])
     finally:
@@ -75,16 +160,13 @@ def make_session(profile: Path):
     sess = requests.Session()
     for c in cookies:
         sess.cookies.set(c["name"], c["value"], domain=c.get("domain", ".baidu.com"))
-    sess.headers.update({"User-Agent": UA, "Referer": "https://aiqicha.baidu.com/"})
+    sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/"})
     return sess
 
 
 def search_company(sess, name: str) -> dict[str, Any] | None:
-    """搜索并精确匹配企业。返回 {pid,self_risk,union_risk,open_status,reg_no,logged_in}。
-
-    返回 None 表示页面结构无法解析（视为失败）；精确匹配不到时返回 pid='' 的条目。
-    """
-    r = sess.get("https://aiqicha.baidu.com/s?q=" + urllib.parse.quote(name), timeout=25)
+    """搜索并精确匹配企业（按名称精确匹配；若传信用代码则按 regNo 精确匹配）。"""
+    r = sess.get(f"{SITE}/s?q=" + urllib.parse.quote(name), timeout=25)
     h = r.text
     marker = "window.pageData = "
     i = h.find(marker)
@@ -97,7 +179,7 @@ def search_company(sess, name: str) -> dict[str, Any] | None:
     rl = (d.get("result") or {}).get("resultList") or []
     for ent in rl:
         title = (ent.get("titleName") or "").replace("<em>", "").replace("</em>", "")
-        if title == name:
+        if title == name or (ent.get("regNo") and ent.get("regNo") == name):
             risk = ent.get("risk") or {}
             return {
                 "pid": ent.get("pid", ""),
@@ -107,62 +189,182 @@ def search_company(sess, name: str) -> dict[str, Any] | None:
                 "reg_no": ent.get("regNo", ""),
                 "logged_in": d.get("isLogin"),
             }
-    return {
-        "pid": "",
-        "self_risk": None,
-        "union_risk": None,
-        "open_status": "",
-        "reg_no": "",
-        "logged_in": d.get("isLogin"),
+    return {"pid": "", "self_risk": None, "union_risk": None,
+            "open_status": "", "reg_no": "", "logged_in": d.get("isLogin")}
+
+
+def _fetch_compdata(sess, path: str, pid: str, params: dict | None = None, need_sign: bool = True) -> dict:
+    q = {"pid": pid, "page": 1}
+    if params:
+        q.update(params)
+    h = _ajax_headers(pid) if need_sign else {
+        "X-Requested-With": "XMLHttpRequest", "Referer": f"{SITE}/company_detail_{pid}"
     }
+    r = sess.get(f"{SITE}{path}", params=q, headers=h, timeout=25)
+    d = r.json()
+    if d.get("status") != 0 or not isinstance(d.get("data"), (dict, list)):
+        raise RuntimeError(f"{path} status={d.get('status')} msg={d.get('msg')}")
+    return d
+
+
+def fetch_basic_all(sess, pid: str) -> dict:
+    """拉取工商基础全量数据（带 aqc_ssr 签名头）。"""
+    d = _fetch_compdata(sess, "/detail/basicAllDataAjax", pid, need_sign=True)
+    data = d["data"]
+    if not isinstance(data, dict) or not (data.get("basicData") or {}).get("entName"):
+        raise RuntimeError("basicAllDataAjax 未返回有效工商基础数据")
+    return data
+
+
+def fetch_suspect_holder(sess, pid: str) -> str:
+    """从详情页 pageData 取疑似实控人脱敏名（尽力而为，失败返回空串）。"""
+    try:
+        url = f"{SITE}/company_detail_{pid}"
+        r = sess.get(url, headers={"Referer": f"{SITE}/"}, timeout=20)
+        i = r.text.find("window.pageData = ")
+        if i < 0:
+            return ""
+        pd = json.JSONDecoder().raw_decode(r.text[i + len("window.pageData = "):])[0]
+        sh = ((pd.get("result") or {}).get("suspectholder") or {})
+        return (sh.get("name") or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def fetch_module_pages(sess, pid: str, path: str, need_sign: bool = True, max_pages: int = 5) -> list[dict]:
+    """拉取分页列表直到凑满 total 或达到 max_pages。"""
+    items: list[dict] = []
+    for page in range(1, max_pages + 1):
+        d = _fetch_compdata(sess, path, pid, params={"page": page}, need_sign=need_sign)
+        data = d.get("data") if isinstance(d.get("data"), dict) else {}
+        batch = (data or {}).get("list") or []
+        items.extend(x for x in batch if isinstance(x, dict))
+        total = int((data or {}).get("total") or 0)
+        if not batch or (total and len(items) >= total):
+            break
+    return items
 
 
 def _prev_snapshot(conn, name: str) -> dict | None:
     if conn is None:
         return None
-    row = conn.execute(
-        "SELECT self_risk, union_risk, open_status FROM aqc_snapshot WHERE entity_name=?",
-        (name,),
-    ).fetchone()
+    row = conn.execute("SELECT * FROM aqc_snapshot WHERE entity_name=?", (name,)).fetchone()
     return dict(row) if row else None
 
 
-def _save_snapshot(conn, name: str, info: dict, at: str) -> None:
+def _save_snapshot(conn, name: str, info: dict, open_status: str, at: str) -> None:
     if conn is None:
         return
     conn.execute(
-        """INSERT INTO aqc_snapshot(entity_name, self_risk, union_risk, open_status,
-                                   pid, reg_no, updated_at)
+        """INSERT INTO aqc_snapshot(entity_name, self_risk, union_risk, open_status, pid, reg_no, updated_at)
            VALUES(?,?,?,?,?,?,?)
            ON CONFLICT(entity_name) DO UPDATE SET
              self_risk=excluded.self_risk, union_risk=excluded.union_risk,
              open_status=excluded.open_status, pid=excluded.pid,
              reg_no=excluded.reg_no, updated_at=excluded.updated_at""",
-        (
-            name,
-            info.get("self_risk"),
-            info.get("union_risk"),
-            info.get("open_status") or "",
-            info.get("pid") or "",
-            info.get("reg_no") or "",
-            at,
-        ),
+        (name, info.get("self_risk"), info.get("union_risk"), open_status or "",
+         info.get("pid") or "", info.get("reg_no") or "", at),
     )
+    conn.execute("UPDATE entities SET open_status=? WHERE name=?", (open_status or "", name))
+
+
+def _norm_text(v: Any) -> str:
+    s = "" if v is None else str(v).strip()
+    return "" if s in ("-", "--") else s
+
+
+def build_biz_profile(basic: dict, suspect_holder: str = "") -> dict:
+    bd = basic.get("basicData") or {}
+    paidin = _norm_text(bd.get("paidinCapital")) or _norm_text(bd.get("realCapital"))
+    directors = sorted({
+        f"{str(x.get('name')).strip()}({x.get('positionTitle') or x.get('title') or ''})"
+        for x in (basic.get("directorsData") or {}).get("list") or []
+        if x.get("name")
+    })
+    shareholders = sorted({
+        str(x.get("name")).strip()
+        for x in (basic.get("shareholdersData") or {}).get("list") or []
+        if x.get("name")
+    })
+    return {
+        "credit_code": (_norm_text(bd.get("unifiedCode")) or _norm_text(bd.get("regNo"))),
+        "ent_name": _norm_text(bd.get("entName")),
+        "open_status": _norm_text(bd.get("openStatus")),
+        "reg_addr": _norm_text(bd.get("regAddr")),
+        "scope": _norm_text(bd.get("scope")),
+        "reg_capital": _norm_text(bd.get("regCapital")),
+        "paidin_capital": paidin,
+        "legal_person": _norm_text(bd.get("legalPerson")),
+        "directors": directors,
+        "shareholders": shareholders,
+        "suspect_holder": _norm_text(suspect_holder),
+    }
+
+
+def _load_biz_snapshot(conn, name: str) -> dict | None:
+    if conn is None:
+        return None
+    row = conn.execute("SELECT * FROM aqc_biz_snapshot WHERE entity_name=?", (name,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    for k in ("directors", "shareholders"):
+        try:
+            d[k] = json.loads(d.get(k) or "[]")
+        except Exception:  # noqa: BLE001
+            d[k] = []
+    return d
+
+
+def _save_biz_snapshot(conn, name: str, pid: str, prof: dict, at: str) -> None:
+    if conn is None:
+        return
     conn.execute(
-        "UPDATE entities SET open_status=? WHERE name=?",
-        (info.get("open_status") or "", name),
+        """INSERT INTO aqc_biz_snapshot(
+             entity_name, credit_code, pid, ent_name, reg_addr, scope, reg_capital,
+             paidin_capital, legal_person, directors, shareholders, suspect_holder, updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(entity_name) DO UPDATE SET
+             credit_code=excluded.credit_code, pid=excluded.pid, ent_name=excluded.ent_name,
+             reg_addr=excluded.reg_addr, scope=excluded.scope, reg_capital=excluded.reg_capital,
+             paidin_capital=excluded.paidin_capital, legal_person=excluded.legal_person,
+             directors=excluded.directors, shareholders=excluded.shareholders,
+             suspect_holder=excluded.suspect_holder, updated_at=excluded.updated_at""",
+        (name, prof["credit_code"], pid, prof["ent_name"], prof["reg_addr"], prof["scope"],
+         prof["reg_capital"], prof["paidin_capital"], prof["legal_person"],
+         json.dumps(prof["directors"], ensure_ascii=False),
+         json.dumps(prof["shareholders"], ensure_ascii=False),
+         prof["suspect_holder"], at),
     )
-    # 不在这里单独 commit：由 orchestrator 在事件入库后统一 commit，
-    # 避免快照已推进而事件未落库导致变更永久丢失。
 
 
-def collect(
-    cfg: dict,
-    entities: list[dict],
-    pace: PaceState,
-    conn=None,
-    today: str = "",
-) -> CollectResult:
+def _short_diff_title(factor_short: str, before: str, after: str, name: str, limit: int = 95) -> str:
+    t = f"{factor_short}：{before} → {after}｜{name}"
+    if len(t) <= limit:
+        return t
+    return f"{factor_short}｜{name}"
+
+
+def _item_key(code: str, item: dict) -> str:
+    for k in ("dataId", "id", "itemId", "stockId"):
+        if item.get(k):
+            return str(item[k])
+    return hashlib.sha1(json.dumps(item, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _item_summary(code: str, item: dict) -> str:
+    if code == "28":
+        pledgor = item.get("equalityPledgor") or ""
+        pawnee = item.get("equalityPawnee") or ""
+        st = item.get("equalityPledgeStatusCode") or ""
+        return f"出质人:{pledgor} 质权人:{pawnee} 状态:{st}".strip()
+    if code == "24":
+        return " ".join(str(item.get(k)) for k in ("executor", "equityAmount", "freezeStartDate") if item.get(k))[:120]
+    return " ".join(str(v) for v in list(item.values())[:6] if isinstance(v, (str, int)) and len(str(v)) < 60)[:120]
+
+
+def collect(cfg: dict, entities: list[dict], pace: PaceState,
+            conn=None, today: str = "") -> CollectResult:
     items: list[RawItem] = []
     errs: list[str] = []
     ok_n = 0
@@ -171,6 +373,7 @@ def collect(
         conn.executescript(SNAPSHOT_SCHEMA)
         conn.commit()
 
+    sub_interval = _sub_interval(cfg)
     profile = _profile_dir(cfg)
     try:
         sess = make_session(profile)
@@ -179,7 +382,19 @@ def collect(
     if sess is None:
         return CollectResult("aiqicha", [], "failed", "cookie 为空，需先人工扫码登录")
 
-    at = today or __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    day_ts = _ts(today)
+    day = day_ts[:10]
+    seq_n = 0
+
+    def next_sid(prefix: str, payload: str) -> str:
+        nonlocal seq_n
+        seq_n += 1
+        h = hashlib.sha1(f"{payload}|{day_ts}|{seq_n}".encode("utf-8")).hexdigest()[:14]
+        return f"{prefix}_{h}"
+
+    def _nap():
+        if sub_interval:
+            time.sleep(sub_interval)
 
     for ent in entities:
         if (ent.get("status") or "active") != "active":
@@ -193,80 +408,218 @@ def collect(
         name = ent.get("name", "")
         if not name:
             continue
-        pace.wait("aiqicha")
+        expected_cc = (ent.get("credit_code") or "").strip()
+
         try:
+            pace.wait("aiqicha")
             info = search_company(sess, name)
+            if (info is None or not info.get("pid")) and expected_cc and expected_cc != name:
+                _nap()
+                info = search_company(sess, expected_cc)
         except Exception as e:  # noqa: BLE001
             pace.record("aiqicha", valid=False)
             errs.append(f"{name}: {e}")
             continue
+
         if info is None:
             pace.record("aiqicha", valid=False)
             errs.append(f"{name}: 页面结构不可解析")
             continue
+        if not info.get("pid") or info.get("self_risk") is None:
+            pace.record("aiqicha", valid=False)
+            errs.append(f"{name}: 未精确匹配到主体")
+            continue
+
+        pid = info["pid"]
+        ent_sub_errs: list[str] = []
+        try:
+            _nap()
+            basic = fetch_basic_all(sess, pid)
+            prof = build_biz_profile(basic, "")
+            if expected_cc and prof["credit_code"] and prof["credit_code"] != expected_cc:
+                raise RuntimeError(f"工商返回信用代码不一致({prof['credit_code']}≠{expected_cc})，疑似异常数据")
+            prof["ent_name"] = prof["ent_name"] or name
+        except Exception as e:  # noqa: BLE001
+            pace.record("aiqicha", valid=False)
+            errs.append(f"{name}: 工商数据校验失败 {str(e)[:80]}")
+            continue
+
+        _nap()
+        prof["suspect_holder"] = fetch_suspect_holder(sess, pid)
+        sh_complete = True
+        d_complete = True
+        try:
+            sh_data = basic.get("shareholdersData") or {}
+            sh_complete = len(prof["shareholders"]) >= int(sh_data.get("total") or 0)
+            if not sh_complete:
+                full_sh = fetch_module_pages(sess, pid, "/detail/sharesAjax")
+                if full_sh:
+                    prof["shareholders"] = sorted({str(x["name"]).strip() for x in full_sh if x.get("name")})
+                sh_complete = len(prof["shareholders"]) >= int(sh_data.get("total") or 0)
+            _nap()
+            d_data = basic.get("directorsData") or {}
+            d_complete = len(prof["directors"]) >= int(d_data.get("total") or 0)
+            if not d_complete:
+                full_d = fetch_module_pages(sess, pid, "/detail/directorsAjax")
+                if full_d:
+                    prof["directors"] = sorted({
+                        f"{str(x.get('name')).strip()}({x.get('positionTitle') or x.get('title') or ''})"
+                        for x in full_d if x.get("name")
+                    })
+                d_complete = len(prof["directors"]) >= int(d_data.get("total") or 0)
+        except Exception:  # noqa: BLE001
+            pass
+
         pace.record("aiqicha", valid=True)
         ok_n += 1
 
-        if not info.get("pid") or info.get("self_risk") is None:
-            continue  # 无精确匹配主体，静默
-
+        # ---- 10 经营状态变更 ----
         prev = _prev_snapshot(conn, name)
-        _save_snapshot(conn, name, info, at)
-        if prev is None:
-            continue  # 首扫只建基线，不报
+        cur_status = info.get("open_status") or prof.get("open_status") or ""
+        _save_snapshot(conn, name, info, cur_status, day_ts)
+        if prev is not None:
+            p_status = prev.get("open_status") or ""
+            if p_status and cur_status and p_status != cur_status:
+                items.append(RawItem(
+                    source="aiqicha", source_id=next_sid("aqc_status", f"{p_status}>{cur_status}"),
+                    title=f"经营状态变更：{p_status} → {cur_status}｜{name}",
+                    occur_date=day, url=f"{SITE}/company_detail_{pid}",
+                    raw_text=f"{name} 经营状态由 {p_status} 变更为 {cur_status}",
+                    extra={"announcement_type": "经营状态变更", "change_type": "status_change",
+                           "before": p_status, "after": cur_status},
+                ))
 
-        detail_url = f"https://aiqicha.baidu.com/company_detail_{info['pid']}"
-        day = at[:10]
+        # ---- 01–09 工商快照 diff（首扫建基线不产事件）----
+        biz_prev = _load_biz_snapshot(conn, name)
+        if biz_prev is not None:
+            for code, field, mode in BIZ_DIFF_SPECS:
+                before_v = biz_prev.get(field)
+                after_v = prof.get(field)
+                if mode == "set":
+                    if field == "directors" and not d_complete:
+                        continue
+                    if field == "shareholders" and not sh_complete:
+                        continue
+                    before_s, after_s = set(before_v or []), set(after_v or [])
+                    if before_s == after_s:
+                        continue
+                    added = sorted(after_s - before_s)
+                    removed = sorted(before_s - after_s)
+                    parts = []
+                    if added:
+                        parts.append("新增 " + "、".join(added[:5]))
+                    if removed:
+                        parts.append("退出 " + "、".join(removed[:5]))
+                    title = f"{_short_label(code)}变动：" + "；".join(parts) + f"｜{name}"
+                    b_str = "、".join(sorted(before_s))[:500]
+                    a_str = "、".join(sorted(after_s))[:500]
+                else:
+                    if not before_v or not after_v or before_v == after_v:
+                        continue
+                    b_str, a_str = str(before_v), str(after_v)
+                    title = _short_diff_title(_short_label(code), b_str, a_str, name)
 
-        # 主体资格变更（P0）
-        p_status, c_status = prev.get("open_status") or "", info.get("open_status") or ""
-        if p_status and c_status and p_status != c_status:
-            items.append(
-                RawItem(
-                    source="aiqicha",
-                    source_id=f"aqc_status_{name}_{day}_{p_status}_{c_status}",
-                    title=f"存续状态变更：{p_status} → {c_status}｜{name}",
-                    occur_date=day,
-                    url=detail_url,
-                    raw_text=f"{name} 存续状态由 {p_status} 变更为 {c_status}",
-                    extra={
-                        "announcement_type": "存续状态变更",
-                        "change_type": "status_change",
-                        "before": p_status,
-                        "after": c_status,
-                        "reg_no": info.get("reg_no", ""),
-                    },
+                items.append(RawItem(
+                    source="aiqicha", source_id=next_sid(f"aqc_f{code}", f"{b_str}>{a_str}"),
+                    title=title, occur_date=day, url=f"{SITE}/company_detail_{pid}",
+                    raw_text=f"{name} {_short_label(code)}变更，变更前：{b_str}，变更后：{a_str}",
+                    extra={"announcement_type": _short_label(code), "change_type": "biz_change",
+                           "factor_code": code, "before": b_str, "after": a_str,
+                           "suspect_note": "疑似实控人为爱企查脱敏值，需人工核实完整身份" if code == "09" else ""},
+                ))
+
+        _save_biz_snapshot(conn, name, pid, prof, day_ts)
+
+        # ---- 11/24/28 明细接口 + 存量计数 ----
+        for code, label, ep in STOCK_LIST_SPECS:
+            try:
+                _nap()
+                lst_d = _fetch_compdata(sess, f"/details/{ep}", pid, params={"page": 1}, need_sign=False)
+                data_d = lst_d["data"] if isinstance(lst_d["data"], dict) else {}
+                total = int(data_d.get("total") or 0)
+                page_items = [x for x in (data_d.get("list") or []) if isinstance(x, dict)]
+                if len(page_items) < min(total, 50):
+                    full_items = fetch_module_pages(sess, pid, f"/details/{ep}", need_sign=False, max_pages=5)
+                    if full_items:
+                        page_items = full_items
+            except Exception as e:  # noqa: BLE001
+                ent_sub_errs.append(f"L{code}接口异常:{str(e)[:40]}")
+                continue
+
+            base_row = conn.execute(
+                "SELECT stock_total FROM aqc_factor_base WHERE entity_name=? AND factor_code=?",
+                (name, code),
+            ).fetchone() if conn is not None else None
+            prev_stock = int(base_row[0]) if base_row is not None else None
+            complete_list = len(page_items) >= total
+
+            cur_keys: dict[str, str] = {}
+            for it in page_items:
+                cur_keys[_item_key(code, it)] = _item_summary(code, it)
+
+            if conn is not None and prev_stock is not None:
+                known_rows = conn.execute(
+                    "SELECT item_key FROM aqc_factor_items WHERE entity_name=? AND factor_code=? AND is_active=1",
+                    (name, code),
+                ).fetchall()
+                known_keys = {r[0] for r in known_rows}
+                if complete_list:
+                    new_keys = [k for k in cur_keys if k not in known_keys]
+                    for k in new_keys[:20]:
+                        s = cur_keys[k]
+                        items.append(RawItem(
+                            source="aiqicha", source_id=next_sid(f"aqc_add{code}", k),
+                            title=f"{label}新增：{s}｜{name}",
+                            occur_date=day, url=f"{SITE}/company_detail_{pid}",
+                            raw_text=f"{name} 新增{label}记录：{s}",
+                            extra={"announcement_type": label, "change_type": "list_add",
+                                   "factor_code": code, "before": str(prev_stock), "after": str(total)},
+                        ))
+                    for old_k in known_keys - set(cur_keys.keys()):
+                        conn.execute(
+                            "UPDATE aqc_factor_items SET is_active=0, updated_at=? WHERE entity_name=? AND factor_code=? AND item_key=?",
+                            (day_ts, name, code, old_k),
+                        )
+                elif total > prev_stock:
+                    items.append(RawItem(
+                        source="aiqicha", source_id=next_sid(f"aqc_cnt{code}", f"{prev_stock}>{total}"),
+                        title=f"{label}数量增加：{prev_stock} → {total}｜{name}",
+                        occur_date=day, url=f"{SITE}/company_detail_{pid}",
+                        raw_text=f"{name} {label}数量由 {prev_stock} 变为 {total}（明细未完全展开，需登录核查）",
+                        extra={"announcement_type": label, "change_type": "stock_delta",
+                               "factor_code": code, "before": str(prev_stock), "after": str(total)},
+                    ))
+
+            if conn is not None:
+                for k, s in cur_keys.items():
+                    conn.execute(
+                        """INSERT INTO aqc_factor_items(entity_name, factor_code, item_key, summary, is_active, updated_at)
+                           VALUES(?,?,?,?,1,?)
+                           ON CONFLICT(entity_name, factor_code, item_key)
+                           DO UPDATE SET summary=excluded.summary, is_active=1, updated_at=excluded.updated_at""",
+                        (name, code, k, s, day_ts),
+                    )
+                conn.execute(
+                    """INSERT INTO aqc_factor_base(entity_name, factor_code, stock_total, updated_at)
+                       VALUES(?,?,?,?)
+                       ON CONFLICT(entity_name, factor_code) DO UPDATE SET
+                         stock_total=excluded.stock_total, updated_at=excluded.updated_at""",
+                    (name, code, total, day_ts),
                 )
-            )
-            continue
 
-        # 风险总量变动（P1）
-        p_risk, c_risk = prev.get("self_risk"), info.get("self_risk")
-        if p_risk is not None and c_risk is not None and int(p_risk) != int(c_risk):
-            delta = int(c_risk) - int(p_risk)
-            items.append(
-                RawItem(
-                    source="aiqicha",
-                    source_id=f"aqc_risk_{name}_{day}_{p_risk}_{c_risk}",
-                    title=f"自身风险 {p_risk} → {c_risk}（{delta:+d}）｜{name}",
-                    occur_date=day,
-                    url=detail_url,
-                    raw_text=(
-                        f"{name} 自身风险由 {p_risk} 变为 {c_risk}（{delta:+d}）；"
-                        f"关联风险 {prev.get('union_risk')} → {info.get('union_risk')}"
-                    ),
-                    extra={
-                        "announcement_type": "风险总量变动",
-                        "change_type": "risk_change",
-                        "before": str(p_risk),
-                        "after": str(c_risk),
-                        "delta": delta,
-                        "union_before": prev.get("union_risk"),
-                        "union_after": info.get("union_risk"),
-                        "reg_no": info.get("reg_no", ""),
-                    },
-                )
+        # ---- 32 对外投资存量计数 ----
+        inv_d = basic.get("investRecordData")
+        if isinstance(inv_d, dict) and inv_d.get("total") is not None and conn is not None:
+            conn.execute(
+                """INSERT INTO aqc_factor_base(entity_name, factor_code, stock_total, updated_at)
+                   VALUES(?,?,?,?)
+                   ON CONFLICT(entity_name, factor_code) DO UPDATE SET
+                     stock_total=excluded.stock_total, updated_at=excluded.updated_at""",
+                (name, "32", int(inv_d.get("total") or 0), day_ts),
             )
+
+        if ent_sub_errs:
+            errs.append(f"{name}: " + "; ".join(ent_sub_errs))
 
     status = "ok" if not errs else ("partial" if ok_n else "failed")
-    return CollectResult("aiqicha", items, status, "; ".join(errs)[:500])
+    return CollectResult("aiqicha", items, status, "; ".join(errs)[:800])

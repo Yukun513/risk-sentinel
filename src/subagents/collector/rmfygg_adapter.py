@@ -53,8 +53,7 @@ NOTICE_GROUP = {
     "起诉状副本、上诉状副本": "litigation",
     "上诉状副本": "litigation",
     "开庭传票": "litigation",
-    "送达公告": "litigation",
-    "公示催告": "litigation",
+    # 公示催告、送达公告不属于 T1 的 35 个风险因子，不纳入监控以免产生孤儿二级事件
     "裁判文书": "litigation",
     "裁判文书（执行）": "litigation",
     "执行文书": "litigation",

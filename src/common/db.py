@@ -70,6 +70,22 @@ CREATE TABLE IF NOT EXISTS feishu_sync (
   PRIMARY KEY (norm_key, table_name)
 );
 
+CREATE TABLE IF NOT EXISTS t1_applied (
+  norm_key TEXT PRIMARY KEY,
+  entity_name TEXT,
+  factor_code TEXT,
+  level TEXT,
+  applied_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS aqc_factor_base (
+  entity_name TEXT NOT NULL,
+  factor_code TEXT NOT NULL,
+  stock_total INTEGER DEFAULT 0,
+  updated_at TEXT,
+  PRIMARY KEY(entity_name, factor_code)
+);
+
 CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_name);
 CREATE INDEX IF NOT EXISTS idx_events_level ON events(level);
 CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);

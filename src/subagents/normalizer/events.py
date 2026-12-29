@@ -12,6 +12,7 @@ import re
 from typing import Iterable
 
 from ..collector.base import RawItem
+from .factors import FACTORS, parse_factor
 
 # ---- 事件一级（与 T2 现网 select 完全一致）----
 CAT_BANKRUPTCY = "破产"
@@ -139,65 +140,81 @@ def classify_auction(title: str) -> tuple[str, str]:
 CORE_ASSET_KEYWORDS = ("不动产", "土地", "房产", "房地产", "在建工程", "厂房", "商业")
 
 
-def _aiqicha_category(change_type: str) -> str:
-    return CAT_SUBJECT if change_type == "status_change" else CAT_OTHER
+_LITIGATION_TO_FACTOR = {
+    "开庭公告": "18",
+    "立案信息": "17",
+    "裁判文书": "19",
+    "被执行人": "20",
+    "司法拍卖": "25",
+}
 
 
-def _auction_event(title: str, entity: dict) -> tuple[str, str, str]:
-    sub, level = classify_auction(title)
-    if sub in ("司法拍卖上拍", "司法拍卖二拍", "司法变卖") and any(
-        k in title for k in CORE_ASSET_KEYWORDS
-    ):
-        level = "P0" if entity.get("is_core") else "P1"
-    return CAT_JUDICIAL, sub, level
+def _is_core_auction(text: str, entity: dict) -> bool:
+    return bool(entity.get("is_core")) and any(k in (text or "") for k in CORE_ASSET_KEYWORDS)
 
 
-def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict:
+def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict | None:
+    """把 RawItem 归一化为事件；二级统一为 T1 的 35 个标准因子名。
+
+    无法归入 35 因子（如爱企查无法归因明细的风险总数变动、公示催告等）返回 None。
+    """
     title = item.title or ""
     extra = item.extra or {}
     nt = extra.get("announcement_type", "")
+    sub_type = ""  # 更细颗粒度的原始节点/事项，保存在 detail.sub_type 供追溯
 
-    if item.source == "bankruptcy":
-        category = CAT_BANKRUPTCY
-        sub, level = classify_bankruptcy(title, nt)
-    elif item.source == "pccz":
-        category = CAT_BANKRUPTCY
-        sub, level = classify_bankruptcy(title, nt)
+    if item.source in ("bankruptcy", "pccz"):
+        sub_type, level = classify_bankruptcy(title, nt)
+        factor = parse_factor("26" if sub_type == "破产申请审查" else "27")
     elif item.source == "rmfygg":
         group = extra.get("group") or (
-            "bankruptcy" if nt in ("破产文书", "清算公告") else "litigation"
+            "bankruptcy" if nt in ("破产文书", "清算公告", "破产公告", "债权人会议") else "litigation"
         )
         if group == "bankruptcy":
-            category = CAT_BANKRUPTCY
-            sub, level = classify_bankruptcy(title, nt)
+            sub_type, level = classify_bankruptcy(title, nt)
+            factor = parse_factor("26" if sub_type == "破产申请审查" else "27")
         elif nt in ("拍卖公告", "变卖公告"):
-            category, sub, level = _auction_event(title, entity)
+            factor = parse_factor("25")
+            sub_type = "变卖" if "变卖" in nt else "拍卖"
+            level = "P0" if _is_core_auction(title + (item.raw_text or ""), entity) else "P1"
         else:
-            category = CAT_JUDICIAL
-            sub, level = classify_litigation(title, nt)
+            sub_type, level = classify_litigation(title, nt)
+            code = _LITIGATION_TO_FACTOR.get(sub_type)
+            if not code:
+                return None
+            factor = FACTORS[code]
     elif item.source == "auction":
-        category, sub, level = _auction_event(title, entity)
+        sub_type, _lv = classify_auction(title)
+        factor = parse_factor("25")
+        level = "P0" if _is_core_auction(title + (item.raw_text or ""), entity) and sub_type != "司法拍卖流拍" else "P1"
     elif item.source == "aiqicha":
         ct = extra.get("change_type", "")
-        category = _aiqicha_category(ct)
         if ct == "status_change":
-            sub, level = "存续状态变更", "P0"
-        elif ct == "risk_change":
-            sub, level = "风险总量变动", "P1"
+            factor, level = parse_factor("10"), "P0"
+            sub_type = "存续状态变更"
+        elif ct in ("biz_change", "list_add", "stock_delta"):
+            factor = parse_factor(extra.get("factor_code") or nt)
+            if not factor:
+                return None
+            level = factor.level
+            sub_type = extra.get("sub_type") or factor.short
         else:
-            sub, level = nt or "商业数据变动", "P2"
+            # risk_change 等无法归因到单一因子的总量信号不落 35 因子事件
+            return None
     else:
-        category = CAT_OTHER
-        sub, level = "未分类", "P2"
+        # 未知源：仅在能识别为破产类时归入 27，否则不硬塞进 35 因子
+        if "破产" in title or "破" in nt:
+            factor, sub_type, level = parse_factor("27"), nt or "破产公告", "P1"
+        else:
+            return None
 
-    # 幂等键：同一主体同一源同一源内 ID 唯一
     norm_key = f"{entity['name']}|{item.source}|{item.source_id}"
     return {
         "norm_key": norm_key,
         "entity_name": entity["name"],
         "credit_code": entity.get("credit_code") or "",
-        "category": category,
-        "subcategory": sub,
+        "category": factor.category,
+        "subcategory": factor.name,
         "title": title,
         "occur_date": item.occur_date,
         "amount": item.amount,
@@ -208,6 +225,9 @@ def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict:
         "level": level,
         "confidence": 100,
         "detail": {
+            "factor_id": factor.id,
+            "factor_code": factor.code,
+            "sub_type": sub_type,
             "source_id": item.source_id,
             "raw_text": item.raw_text[:2000] if item.raw_text else "",
             "extra": extra,
@@ -218,7 +238,7 @@ def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict:
 def build_events(
     items: Iterable[RawItem], entities: list[dict], cfg: dict | None = None
 ) -> list[dict]:
-    """标题命中主体 → 生成事件。命中不到主体的条目丢弃（不猜）。"""
+    """标题/当事人命中主体 → 生成事件。命中不到主体或无法归入 35 因子的条目丢弃（不猜）。"""
     out = []
     for it in items:
         haystack = " ".join(
@@ -227,5 +247,7 @@ def build_events(
         ent = match_entity(haystack, entities) or match_entity(it.raw_text, entities)
         if not ent:
             continue
-        out.append(build_event(it, ent, cfg))
+        ev = build_event(it, ent, cfg)
+        if ev is not None:
+            out.append(ev)
     return out

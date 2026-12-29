@@ -183,6 +183,11 @@ def _dt(s: str) -> str:
 
 
 def _advice(ev: dict) -> tuple[str, str]:
+    from src.subagents.normalizer.factors import default_impact_action, parse_factor
+
+    f = parse_factor(ev.get("subcategory") or "")
+    if f is not None:
+        return default_impact_action(f.code)
     return ADVICE_BY_SUBCATEGORY.get(ev["subcategory"], DEFAULT_ADVICE)
 
 

@@ -13,7 +13,7 @@ import sys
 from src.common.runtime import load_config
 from src.common import db as dbm
 from src.main_agent import orchestrator
-from src.subagents.notifier import feishu
+from src.subagents.notifier import feishu, t1 as t1_mod
 
 
 def cmd_run(args) -> int:
@@ -44,6 +44,16 @@ def cmd_run(args) -> int:
         if args.feishu:
             fs = feishu.sync_events(conn, cfg, to=args.table)
             print(f"feishu sync -> {fs.get('table')}: created={fs.get('created')}")
+            if not args.no_t1:
+                ok_sources = [s for s, st in r["stats"].items() if st.get("status") in ("ok", "partial")]
+                try:
+                    t1 = t1_mod.sync_t1(
+                        conn, cfg, mode=args.t1_mode, stock_policy=args.t1_stock_policy,
+                        sources=ok_sources, dry_run=False,
+                    )
+                    print(f"feishu sync -> t1: updated={t1.get('updated')} planned={t1.get('planned')} mode={t1.get('mode')}")
+                except feishu.LarkError as e:
+                    print(f"feishu T1 sync failed: {e}")
             t6 = feishu.log_collect(
                 conn, cfg, r["run_id"], r["stats"],
                 r["started_at"], r["ended_at"], entities=r["entities"],
@@ -59,6 +69,22 @@ def cmd_run(args) -> int:
             res = feishu.send_report(cfg, r["run_id"], r["stats"], report_events)
             print(f"report sent: message_id={res.get('message_id')}")
         conn.close()
+    return 0
+
+
+def cmd_sync_t1(args) -> int:
+    cfg = load_config(args.config)
+    conn = dbm.connect(cfg["db_path"])
+    sources = [s.strip() for s in args.sources.split(",") if s.strip()] if args.sources else None
+    res = t1_mod.sync_t1(
+        conn, cfg, mode=args.t1_mode, stock_policy=args.t1_stock_policy,
+        sources=sources, dry_run=args.dry_run, seed_existing=args.seed_existing,
+    )
+    print(f"T1 sync mode={res['mode']} dry_run={res['dry_run']} planned={res['planned']} updated={res['updated']}")
+    for d in res["details"][:15]:
+        print(f"  {d['entity_name']}: 异常因子数={d['异常因子数']} 异常总条数={d['异常总条数']} "
+              f"最近重大事件={d['最近重大事件']} 变动因子={d['sample_changes']} 汇总变动={d.get('summary_changes')}")
+    conn.close()
     return 0
 
 
@@ -92,7 +118,21 @@ def main() -> int:
     r.add_argument("--table", default="t2", choices=["t2", "t3"],
                    help="事件同步目标表：t2 异常总表(默认) / t3 每日新增")
     r.add_argument("--report", action="store_true", help="发送运行摘要消息并写 T7")
+    r.add_argument("--no-t1", action="store_true", help="--feishu 时不更新 T1 企业总表")
+    r.add_argument("--t1-mode", choices=["accumulate", "local_count"], default=None,
+                   help="T1 更新策略：accumulate 增量累加(默认) / local_count 覆盖本轮源覆盖的因子列")
+    r.add_argument("--t1-stock-policy", choices=["max", "overwrite"], default=None,
+                   help="T1 存量因子列策略：max 取较大值(默认) / overwrite 用平台当前总数覆盖")
     r.set_defaults(func=cmd_run)
+
+    t = sub.add_parser("sync-t1", help="不采集，直接用本地事件与存量基线更新飞书 T1")
+    t.add_argument("--dry-run", action="store_true", help="只读飞书 T1 预览将更新的内容，不实际写入")
+    t.add_argument("--seed-existing", action="store_true",
+                   help="把本地库当前积压的未同步事件也累加进 T1（默认只累加基线后新入库事件，防与历史天眼查值重复）")
+    t.add_argument("--sources", default="", help="限定累计哪些来源的本地事件，如 aiqicha,rmfygg")
+    t.add_argument("--t1-mode", choices=["accumulate", "local_count"], default=None)
+    t.add_argument("--t1-stock-policy", choices=["max", "overwrite"], default=None)
+    t.set_defaults(func=cmd_sync_t1)
 
     s = sub.add_parser("stats", help="show local stats")
     s.set_defaults(func=cmd_stats)

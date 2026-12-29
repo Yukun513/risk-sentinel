@@ -141,38 +141,17 @@ class TestMultiTableSync(unittest.TestCase):
 
 
 class TestAiqichaIdempotency(unittest.TestCase):
-    def test_same_day_distinct_deltas_not_collapsed(self):
-        with tempfile.TemporaryDirectory() as td:
-            db_path = str(Path(td) / "aqc.db")
-            conn = dbm.connect(db_path)
-            ents = [dict(ENT)]
-            risks = iter([10, 13, 15])
-
-            def fake_search(sess, name):
-                r = next(risks)
-                return {"pid": "p1", "self_risk": r, "union_risk": r,
-                        "open_status": "存续", "reg_no": "", "logged_in": 1}
-
-            cfg = {"sources": {"aiqicha_profile": str(Path(td) / "prof")}}
-            pace = PaceState(interval_sec=0)
-            with mock.patch.object(aiqicha_adapter, "make_session", return_value=object()), \
-                 mock.patch.object(aiqicha_adapter, "search_company", side_effect=fake_search):
-                r1 = aiqicha_adapter.collect(cfg, ents, pace, conn=conn, today="2026-12-29 09:00:00")
-                conn.commit()
-                r2 = aiqicha_adapter.collect(cfg, ents, pace, conn=conn, today="2026-12-29 11:00:00")
-                conn.commit()
-                r3 = aiqicha_adapter.collect(cfg, ents, pace, conn=conn, today="2026-12-29 15:00:00")
-                conn.commit()
-
-            self.assertEqual(len(r1.items), 0)  # 首扫建基线
-            self.assertEqual(len(r2.items), 1)
-            self.assertEqual(len(r3.items), 1)
-            ev2 = build_event(r2.items[0], ENT)
-            ev3 = build_event(r3.items[0], ENT)
-            self.assertNotEqual(ev2["norm_key"], ev3["norm_key"])
-            self.assertTrue(dbm.insert_event(conn, ev2))
-            self.assertTrue(dbm.insert_event(conn, ev3))
-            conn.close()
+    def test_same_day_distinct_biz_deltas_not_collapsed(self):
+        items = [
+            RawItem(source="aiqicha", source_id="s1", title="t1",
+                    extra={"change_type": "biz_change", "factor_code": "04", "before": "100万", "after": "200万"}),
+            RawItem(source="aiqicha", source_id="s2", title="t2",
+                    extra={"change_type": "biz_change", "factor_code": "04", "before": "200万", "after": "150万"}),
+        ]
+        ev1 = build_event(items[0], ENT)
+        ev2 = build_event(items[1], ENT)
+        self.assertEqual(ev1["subcategory"], "04 注册资本变更")
+        self.assertNotEqual(ev1["norm_key"], ev2["norm_key"])
 
 
 class TestPaceAndPerPageWait(unittest.TestCase):
