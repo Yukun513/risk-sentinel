@@ -13,10 +13,17 @@ from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+
 RAW = ROOT / "data" / "coverage_raw.json"
 SNAP_DIR = ROOT / "data" / "snapshots"
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T3 = "tbllN2u9z1rrzUaC"
+BASE = ""
+T3 = ""
+IDENTITY = "user"
+
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+from common_cfg import require_base_token, require_table, settings
 
 FACTORS = [
     ("L01", "01 企业名称变更"), ("L02", "02 注册地址变更"), ("L03", "03 经营范围变更"),
@@ -116,6 +123,17 @@ def severity_for(lid):
 
 
 def main():
+    global RAW, SNAP_DIR, BASE, T3, IDENTITY
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    args = ap.parse_args()
+    s = settings(args.config)
+    IDENTITY = s["identity"]
+    BASE = require_base_token(s)
+    T3 = require_table(s, "t3")
+    RAW = s["raw_path"]
+    SNAP_DIR = s["snap_dir"]
     raw = json.loads(RAW.read_text(encoding="utf-8"))
     cur = current_state(raw)
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
@@ -203,7 +221,7 @@ def main():
     ids_today = []
     try:
         for off in range(0, 5000, 200):
-            r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T3, "--as", "user", "--limit", "200", "--offset", str(off), "--format", "json")
+            r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T3, "--as", IDENTITY, "--limit", "200", "--offset", str(off), "--format", "json")
             d = r["data"]; f = d["fields"]; idx = {k: i for i, k in enumerate(f)}
             if not d["data"]:
                 break
@@ -214,7 +232,7 @@ def main():
             if len(d["data"]) < 200:
                 break
         for i in range(0, len(ids_today), 100):
-            lark("base", "+record-delete", "--base-token", BASE, "--table-id", T3, "--as", "user", "--json", json.dumps({"record_id_list": ids_today[i:i+100]}), "--yes")
+            lark("base", "+record-delete", "--base-token", BASE, "--table-id", T3, "--as", IDENTITY, "--json", json.dumps({"record_id_list": ids_today[i:i+100]}), "--yes")
     except Exception as e:  # noqa: BLE001
         print("delete today skip", str(e)[:100])
     rows = []
@@ -250,7 +268,7 @@ def main():
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
             json.dump({"create_records": rows}, f, ensure_ascii=False); tmp = f.name
         try:
-            res = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T3, "--as", "user", "--json", f"@{tmp}")
+            res = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T3, "--as", IDENTITY, "--json", f"@{tmp}")
             print("daily rows", len(res["data"].get("record_id_list") or []), "with new", new_count)
         finally:
             Path(tmp).unlink(missing_ok=True)

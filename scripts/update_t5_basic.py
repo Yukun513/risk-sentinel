@@ -10,8 +10,11 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T5 = "tblDmR8yEGWCCSyf"
+import argparse
+
+from common_cfg import require_base_token, require_table, settings
+
+IDENTITY = "user"
 
 
 def _cmd():
@@ -39,8 +42,16 @@ def first_num(s):
 
 
 def main():
-    raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
-    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T5, "--as", "user",
+    global IDENTITY
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    args = ap.parse_args()
+    s = settings(args.config)
+    IDENTITY = s["identity"]
+    BASE = require_base_token(s)
+    T5 = require_table(s, "t5")
+    raw = json.loads(s["raw_path"].read_text(encoding="utf-8"))
+    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T5, "--as", IDENTITY,
              "--limit", "200", "--format", "json")
     d = r["data"]; fields = d["fields"]; rows = d["data"]; rids = d["record_id_list"]
     idx = {k: i for i, k in enumerate(fields)}
@@ -85,7 +96,7 @@ def main():
             tmp = f.name
         try:
             lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", T5,
-                 "--as", "user", "--json", f"@{tmp}")
+                 "--as", IDENTITY, "--json", f"@{tmp}")
         finally:
             Path(tmp).unlink(missing_ok=True)
     print("T5 updated", len(upd))

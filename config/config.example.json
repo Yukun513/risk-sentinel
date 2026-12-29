@@ -5,10 +5,22 @@
   "watchlist_path": "data/entities.json",
   "sources": {
     "bankruptcy_db": "data/source/bankruptcy.db",
-    "auction_db": "e:/work_file/ali-asset-scraper_20261111/ali-asset-scraper/ali_assets.db"
+    "auction_db": "data/source/ali_assets.db",
+    "aiqicha_profile": "chrome-profiles/aiqicha",
+    "cdp_url": "http://127.0.0.1:9222"
   },
+  "coverage_raw_path": "data/coverage_raw.json",
+  "snapshots_dir": "data/snapshots",
   "since_days": 400,
   "dry_run": true,
+  "pace": {
+    "query_interval_sec": 20,
+    "stop_after_consecutive_invalid": 2,
+    "daily_limit": 60,
+    "aiqicha_sub_interval_sec": 3,
+    "interval_overrides_sec": {"pccz": 4},
+    "daily_limit_overrides": {"pccz": 200}
+  },
   "levels": {
     "p0_keywords": [
       "受理",
@@ -31,20 +43,17 @@
     "base_token": "<YOUR_BASE_TOKEN>",
     "base_url": "https://your-tenant.feishu.cn/base/<YOUR_BASE_TOKEN>",
     "tables": {
-      "t1": "<TABLE_ID>",
-      "t2": "<TABLE_ID>",
-      "t3": "<TABLE_ID>",
-      "t4": "<TABLE_ID>",
-      "t5": "<TABLE_ID>",
-      "t6": "<TABLE_ID>",
-      "T1": "<TABLE_ID>",
-      "T2": "<TABLE_ID>",
-      "T3": "<TABLE_ID>",
-      "T4": "<TABLE_ID>",
-      "T5": "<TABLE_ID>",
-      "T6": "<TABLE_ID>"
+      "t1": "<T1_TABLE_ID>",
+      "t2": "<T2_TABLE_ID>",
+      "t3": "<T3_TABLE_ID>",
+      "t4": "<T4_TABLE_ID>",
+      "t5": "<T5_TABLE_ID>",
+      "t6": "<T6_TABLE_ID>",
+      "t7": ""
     },
     "identity": "user",
-    "report_user_id": "ou_417df56f3a9386f95c24be64b3581490"
+    "report_user_id": "<FEISHU_USER_OPEN_ID>",
+    "t1_mode": "accumulate",
+    "t1_stock_policy": "max"
   }
 }

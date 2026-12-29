@@ -12,12 +12,16 @@ import requests
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "data" / "coverage_raw.json"
+import argparse
+
+from common_cfg import settings
+
+RAW = None
 
 
-def session_from_cdp():
+def session_from_cdp(cdp_url):
     pw = sync_playwright().start()
-    b = pw.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    b = pw.chromium.connect_over_cdp(cdp_url)
     ctx = b.contexts[0]
     cookies = ctx.cookies()
     b.close()
@@ -59,8 +63,15 @@ def get(s, ep, pid):
 
 
 def main():
+    global RAW
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--cdp", default=None)
+    args = ap.parse_args()
+    st = settings(args.config)
+    RAW = st["raw_path"]
     raw = json.loads(RAW.read_text(encoding="utf-8"))
-    s = session_from_cdp()
+    s = session_from_cdp(args.cdp or st["cdp_url"])
     n = 0
     for name, rec in raw.items():
         aq = rec.get("aiqicha") or {}

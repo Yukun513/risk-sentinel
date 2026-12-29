@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS entities (
   is_core INTEGER DEFAULT 0,
   status TEXT DEFAULT 'active',
   aliases TEXT DEFAULT '[]',
+  category TEXT DEFAULT '',
+  relation TEXT DEFAULT '',
+  open_status TEXT DEFAULT '',
   updated_at TEXT
 );
 
@@ -60,10 +63,27 @@ CREATE TABLE IF NOT EXISTS source_state (
 );
 
 CREATE TABLE IF NOT EXISTS feishu_sync (
-  norm_key TEXT PRIMARY KEY,
+  norm_key TEXT,
   record_id TEXT,
   table_name TEXT,
-  synced_at TEXT
+  synced_at TEXT,
+  PRIMARY KEY (norm_key, table_name)
+);
+
+CREATE TABLE IF NOT EXISTS t1_applied (
+  norm_key TEXT PRIMARY KEY,
+  entity_name TEXT,
+  factor_code TEXT,
+  level TEXT,
+  applied_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS aqc_factor_base (
+  entity_name TEXT NOT NULL,
+  factor_code TEXT NOT NULL,
+  stock_total INTEGER DEFAULT 0,
+  updated_at TEXT,
+  PRIMARY KEY(entity_name, factor_code)
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_name);
@@ -72,25 +92,58 @@ CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);
 """
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """兼容旧库：补齐后加的列，并把 feishu_sync 主键升级为 (norm_key, table_name)。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(entities)").fetchall()}
+    for col in ("category", "relation", "open_status"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE entities ADD COLUMN {col} TEXT DEFAULT ''")
+
+    pk_cols = [r[1] for r in conn.execute("PRAGMA table_info(feishu_sync)").fetchall() if r[5]]
+    if pk_cols and pk_cols != ["norm_key", "table_name"]:
+        conn.executescript(
+            """
+            ALTER TABLE feishu_sync RENAME TO feishu_sync_old;
+            CREATE TABLE feishu_sync (
+              norm_key TEXT,
+              record_id TEXT,
+              table_name TEXT,
+              synced_at TEXT,
+              PRIMARY KEY (norm_key, table_name)
+            );
+            INSERT OR IGNORE INTO feishu_sync(norm_key, record_id, table_name, synced_at)
+              SELECT norm_key, record_id, table_name, synced_at FROM feishu_sync_old;
+            DROP TABLE feishu_sync_old;
+            """
+        )
+    conn.commit()
+
+
 def connect(db_path: str) -> sqlite3.Connection:
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    if db_path != ":memory:":
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
 
 
 def upsert_entity(conn: sqlite3.Connection, ent: dict) -> None:
     conn.execute(
-        """INSERT INTO entities(name, credit_code, tags, is_core, status, aliases, updated_at)
-           VALUES(?,?,?,?,?,?,?)
+        """INSERT INTO entities(name, credit_code, tags, is_core, status, aliases,
+                                category, relation, open_status, updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(name) DO UPDATE SET
              credit_code=excluded.credit_code,
              tags=excluded.tags,
              is_core=excluded.is_core,
              status=excluded.status,
              aliases=excluded.aliases,
+             category=excluded.category,
+             relation=excluded.relation,
+             open_status=excluded.open_status,
              updated_at=excluded.updated_at""",
         (
             ent["name"],
@@ -99,6 +152,9 @@ def upsert_entity(conn: sqlite3.Connection, ent: dict) -> None:
             1 if ent.get("is_core") else 0,
             ent.get("status") or "active",
             json.dumps(ent.get("aliases") or [], ensure_ascii=False),
+            ent.get("category") or "",
+            ent.get("relation") or "",
+            ent.get("open_status") or "",
             now_iso(),
         ),
     )
