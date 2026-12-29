@@ -15,7 +15,7 @@ from typing import Any
 from src.common import db as dbm
 from src.common.timeutil import now_cst, now_iso
 
-from . import analyst
+from . import analyst, confidence
 
 
 def _entity_map(conn, entities: list[dict] | None = None) -> dict[str, dict]:
@@ -50,6 +50,8 @@ def enrich_event(ev: dict, ent: dict | None, cfg: dict | None) -> dict:
     if ev.get("level") not in analyst.VALID_LEVELS:
         ev["level"] = "P2"
     ev["detail"]["analysis"] = ana
+    ev["confidence"] = confidence.score_event(ev)
+    ev["detail"]["confidence_level"] = confidence.level_label(int(ev["confidence"]))
     return ev
 
 

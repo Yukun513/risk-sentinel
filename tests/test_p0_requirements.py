@@ -1,0 +1,104 @@
+# -*- coding: utf-8 -*-
+"""P0 会议要求回归：因子权重、置信度、诉讼/执行字段、周报总分结构。"""
+from __future__ import annotations
+
+import unittest
+
+from src.common import db as dbm
+from src.common import weights
+from src.subagents.collector.base import RawItem
+from src.subagents.normalizer.events import build_event
+from src.subagents.notifier import feishu, t1 as t1_mod
+from src.subagents.normalizer.factors import FACTORS
+from src.subagents.registrar import agent as registrar_agent
+from src.subagents.registrar import confidence
+
+ENT = {"name": "朗基地产集团有限公司", "credit_code": "915101006743279232",
+       "category": "朗基系", "relation": "自有托管", "open_status": "开业",
+       "is_core": True, "status": "active", "aliases": []}
+
+
+class TestWeights(unittest.TestCase):
+    def test_default_weights_cover_35_and_score(self):
+        w = weights.load_weights({})
+        self.assertEqual(len(w), 35)
+        self.assertGreater(w["27"], w["02"])
+        vals = {f.name: 0 for f in FACTORS.values()}
+        vals[FACTORS["27"].name] = 2
+        vals[FACTORS["02"].name] = 2
+        score = weights.weighted_score(vals, w)
+        self.assertAlmostEqual(score, 2 * w["27"] + 2 * w["02"], places=2)
+
+    def test_zero_weight_removed(self):
+        w = weights.load_weights({"factor_weights": {"27": 0}})
+        self.assertNotIn("27", weights.enabled_codes(w))
+        self.assertEqual(weights.weighted_score({"27": 100}, w), 0)
+
+    def test_t1_plan_writes_weighted_score(self):
+        conn = dbm.connect(":memory:")
+        try:
+            dbm.upsert_entity(conn, ENT)
+            fields = {"企业名称": ENT["name"], "统一社会信用代码": ENT["credit_code"],
+                      "异常因子数": 1, "异常总条数": 2, "当前最高风险": "无", "最近重大事件": "",
+                      FACTORS["27"].name: 2}
+            recs = [{"record_id": "r1", "fields": fields}]
+            updates, _, _, _ = t1_mod.plan_t1_updates(conn, recs, mode="local_count", sources=None)
+            self.assertIn(weights.SCORE_FIELD, updates["r1"])
+        finally:
+            conn.close()
+
+
+class TestConfidenceAndFields(unittest.TestCase):
+    def _ev(self, source="rmfygg", extra=None):
+        return build_event(RawItem(
+            source=source, source_id="x1", title="开庭公告｜朗基地产集团有限公司｜（2026）川01民初1号",
+            occur_date="2026-12-29", case_no="（2026）川01民初1号", court="某法院",
+            extra=extra or {"announcement_type": "开庭传票", "group": "litigation"},
+        ), ENT)
+
+    def test_confidence_official_higher_than_intel(self):
+        ev = self._ev()
+        self.assertGreaterEqual(confidence.score_event(ev), 90)
+        intel = build_event(RawItem(
+            source="qcc_mcp", source_id="i1", title="被执行人新增动态｜朗基地产集团有限公司",
+            extra={"announcement_type": "被执行人", "change_type": "risk_intel", "factor_code": "20"},
+        ), ENT)
+        self.assertLess(confidence.score_event(intel), confidence.score_event(ev))
+
+    def test_registrar_sets_confidence_and_analysis(self):
+        conn = dbm.connect(":memory:")
+        try:
+            dbm.upsert_entity(conn, ENT)
+            ev = registrar_agent.enrich_event(self._ev(), ENT, {})
+            self.assertIn("analysis", ev["detail"])
+            self.assertGreater(ev["confidence"], 0)
+            self.assertIn(ev["detail"]["confidence_level"], ("高", "中", "低"))
+        finally:
+            conn.close()
+
+    def test_t2_and_t3_carry_party_and_confidence(self):
+        ev = self._ev(extra={"announcement_type": "执行文书", "group": "litigation",
+                             "plaintiff": "某银行", "defendant": ENT["name"],
+                             "execution_target": "100 万元"})
+        ev = registrar_agent.enrich_event(ev, ENT, {})
+        t2 = feishu.event_to_t2(ev, ENT)
+        self.assertEqual(t2["原告/申请人"], "某银行")
+        self.assertEqual(t2["被告/被申请人"], ENT["name"])
+        self.assertEqual(t2["执行标的"], "100 万元")
+        self.assertIn("置信度", t2)
+        t3 = feishu.event_to_t3(ev, ENT)
+        self.assertEqual(t3["原告/申请人"], "某银行")
+        self.assertIn("置信度", t3)
+
+    def test_daily_t3_rows_carry_fields(self):
+        ev = registrar_agent.enrich_event(self._ev(extra={"announcement_type": "执行文书", "group": "litigation",
+                                                          "plaintiff": "某银行", "defendant": ENT["name"],
+                                                          "execution_target": "100 万元"}), ENT, {})
+        rows = feishu.build_daily_t3_rows([ev], {ENT["name"]: ENT}, "2026-12-29")
+        self.assertEqual(rows[0]["原告/申请人"], "某银行")
+        self.assertEqual(rows[0]["执行标的"], "100 万元")
+        self.assertIn("置信度", rows[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

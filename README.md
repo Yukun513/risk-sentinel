@@ -114,7 +114,8 @@ C:/Python314/python -X utf8 -m src.main_agent.cli weekly --publish --send
 ```
 
 - 登记子 Agent 的 `register_events` 会：研判并补 `detail.analysis` → 幂等写 SQLite → 同步 T2 新事件 → 重写 T3 当日汇总（每公司一行，无新增一行“今日无任何公司新增”）→ 更新 T1 35 因子列 → 写 T6；单步失败记录 errors，不阻断其他步骤。
-- 产出子 Agent 的 `send_daily_card` 读取 T3 当日记录，发送到 `feishu.report_chat_id`（风控哨兵群）；周报委托 `weekly_report` 子 Agent 生成 Markdown/图表/飞书文档/群消息。
+- 产出子 Agent 的 `send_daily_card` 读取 T3 当日记录，发送到 `feishu.report_chat_id`（风控哨兵群），卡片底部附 `feishu.base_url` 台账链接；周报委托 `weekly_report` 子 Agent 生成 Markdown/图表/飞书文档/群消息。
+- P0 会议要求已落到数据层：`config/factor_weights.json` 提供 35 因子初始权重（权重 0=剔除），T1 新增「加权风险得分」；T2/T3 新增「原告/申请人」「被告/被申请人」「执行标的」「置信度」；周报改为总分结构，移除「下周行动计划」模块，逐家明细标注待核查项。
 - 定时脚本仍保留 `run_slot.py` 的采集/兼容槽位；当数据源都由 Collector 适配器提供后，`RiskMonitorDaily` 可直接改调 `cli daily`。天眼查等尚未适配的源暂由 scripts 槽位采集，属于过渡态。
 
 ## 4. 目录

@@ -806,7 +806,10 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                             case_no=cno, court=court_s,
                             raw_text=f"{name} 新增{label}记录：{s}",
                             extra={"announcement_type": label, "change_type": "list_add",
-                                   "factor_code": code, "before": str(prev_stock), "after": str(total)},
+                                   "factor_code": code, "before": str(prev_stock), "after": str(total),
+                                   "plaintiff": _clean_val(item_by_key.get(k, {}).get("plaintiff") or item_by_key.get(k, {}).get("applicant") or ""),
+                                   "defendant": _clean_val(item_by_key.get(k, {}).get("defendant") or item_by_key.get(k, {}).get("respondent") or item_by_key.get(k, {}).get("beExecutedPerson") or item_by_key.get(k, {}).get("executedPerson") or ""),
+                                   "execution_target": _clean_val(item_by_key.get(k, {}).get("executionTarget") or item_by_key.get(k, {}).get("amount") or "")},
                         ))
                     for old_k in known_keys - set(cur_keys.keys()):
                         conn.execute(

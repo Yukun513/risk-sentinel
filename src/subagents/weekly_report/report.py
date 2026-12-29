@@ -49,6 +49,23 @@ def _max_level(rows: list[dict]) -> str:
     return min((level_of(r) or "P2" for r in rows), key=lambda x: LEVEL_ORDER.get(x, 9))
 
 
+def _high_risk_counts(events: list[dict]) -> dict[str, int]:
+    counts = {"破产": 0, "诉讼": 0, "执行": 0, "终本": 0}
+    for r in events:
+        f = parse_factor(as_text(r.get("事件二级")))
+        code = f.code if f is not None else ""
+        if code in ("26", "27"):
+            counts["破产"] += 1
+        elif code in ("17", "18", "19"):
+            counts["诉讼"] += 1
+        elif code in ("20", "21", "22", "25"):
+            counts["执行"] += 1
+        elif code == "23":
+            counts["执行"] += 1
+            counts["终本"] += 1
+    return counts
+
+
 def _deadline(gen_date: date, rows: list[dict]) -> str:
     lv = _max_level(rows)
     days = 10 if lv in ("P0", "P1") else 16
@@ -139,15 +156,17 @@ def _company_event_rows(rows: list[dict]) -> str:
         return "\n".join(lines)
 
     lines = [
-        "| 日期 | 事件类型 | 摘要 | 案号 | 法院/机关 | 原文 |",
-        "|---|---|---|---|---|---|",
+        "| 日期 | 事件类型 | 摘要 | 原告/申请人 | 执行标的 | 案号 | 法院/机关 | 原文 |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in sorted(rows, key=date_of):
         summary = as_text(r.get("事件摘要")).replace("|", "｜")
         if len(summary) > 80:
             summary = summary[:80] + "…"
         case = _case_of(r, as_text(r.get("企业名称")))
-        lines.append(f"| {date_of(r)[5:]} | {as_text(r.get('事件二级'))} | {summary} | {case} | {as_text(r.get('法院/机关')) or '—'} | [原文]({event_url(r)}) |")
+        plaintiff = as_text(r.get("原告/申请人")) or "待核查"
+        target = as_text(r.get("执行标的")) or "待核查"
+        lines.append(f"| {date_of(r)[5:]} | {as_text(r.get('事件二级'))} | {summary} | {plaintiff} | {target} | {case} | {as_text(r.get('法院/机关')) or '待核查'} | [原文]({event_url(r)}) |")
     return "\n".join(lines)
 
 
@@ -286,6 +305,8 @@ def build_report(
     lines.append(one_line)
     lines.append("")
     lines.append(f"- **变化数量**：本周窗口内 {len(window_records)} 条记录，去重后 **{n_events} 起事件**，其中 **P1 {n_p1} 起、P2 {n_p2} 起、P0 {n_p0} 起**。")
+    hrc = _high_risk_counts(events)
+    lines.append(f"- **核心高风险新增**：破产 {hrc['破产']} 起、诉讼 {hrc['诉讼']} 起、执行 {hrc['执行']} 起、终本 {hrc['终本']} 起。")
     type_bits = "、".join(f"{b} {n} 起" for b, n in type_cnt.most_common()) if type_cnt else "无"
     lines.append(f"- **变化性质**：{type_bits}。")
     lines.append(f"- **重点看**：{focus_text}")
@@ -360,26 +381,9 @@ def build_report(
             lines.append("")
         lines.append(f"**对我方影响**：{_impact_text(rows)}")
         lines.append("")
-        lines.append(
-            f"**建议动作**：{_action_text(rows)}。责任跟进人：待指定；时限：{_deadline(gen_date, rows)}。"
-        )
-        lines.append("")
-
-    # 三、下周行动计划
-    lines.append("## 三、下周行动计划")
-    lines.append("")
-    lines.append("| # | 企业 | 待办事项 | 优先级 | 责任人 | 截止时间 |")
-    lines.append("|---|---|---|---|---|---|")
-    for i, (name, rows) in enumerate(by_company, 1):
-        lines.append(
-            f"| {i} | {short_name(name)} | {_action_text(rows)} | {_max_level(rows)} | 待指定 | {_deadline(gen_date, rows)} |"
-        )
-    if by_company:
-        lines.append(f"| {len(by_company) + 1} | 全部 {len(t1_rows)} 家 | 补录我方关系（关联项目/债权金额/担保方式/抵押顺位/责任人） | 待确认 | 待指定 | {(gen_date + timedelta(days=10)).isoformat()} |")
-    lines.append("")
 
     # 四、持续跟踪与数据说明
-    lines.append("## 四、持续跟踪与数据说明")
+    lines.append("## 三、持续跟踪与数据说明")
     lines.append("")
     lines.append("- **首期说明**：周报按周期滚动生成，无上期基线时「升级/缓解/解除/闭环」暂不统计。")
     event_names = {name for name, _ in by_company}
@@ -423,7 +427,7 @@ def build_report(
     lines.append("")
 
     # 五、概览总表与明细
-    lines.append("## 五、本周概览总表与明细")
+    lines.append("## 四、本周概览总表与明细")
     lines.append("")
     lines.append("### 本周概览总表")
     lines.append("")
@@ -467,5 +471,5 @@ def build_report(
     lines.append("")
     lines.append("---")
     lines.append("")
-    lines.append("*说明：本报告由风险监测 Agent 基于 T1 企业总表、T2 异常总表与 T3 每日新增异常表自动汇总；「对我方影响」「建议动作」为规则初判，需风控/法务复核后发送。*")
+    lines.append("*说明：本报告由风险监测 Agent 基于 T1 企业总表、T2 异常总表与 T3 每日新增异常表自动汇总；「对我方影响」为规则初判，需风控/法务复核后发送；未核实信息已标注待核查。*")
     return "\n".join(lines)
