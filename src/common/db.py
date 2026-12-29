@@ -86,9 +86,52 @@ CREATE TABLE IF NOT EXISTS aqc_factor_base (
   PRIMARY KEY(entity_name, factor_code)
 );
 
+CREATE TABLE IF NOT EXISTS source_observations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT DEFAULT '',
+  entity_name TEXT NOT NULL,
+  factor_code TEXT NOT NULL,
+  source TEXT NOT NULL,
+  value_num REAL,
+  value_text TEXT DEFAULT '',
+  observed_at TEXT,
+  meta_json TEXT DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS verification_tasks (
+  task_id TEXT PRIMARY KEY,
+  run_id TEXT DEFAULT '',
+  entity_name TEXT NOT NULL,
+  factor_code TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT DEFAULT 'pending',
+  tier TEXT DEFAULT '',
+  primary_sources TEXT DEFAULT '[]',
+  cross_sources TEXT DEFAULT '[]',
+  trigger_sources TEXT DEFAULT '[]',
+  detail_json TEXT DEFAULT '{}',
+  resolution TEXT DEFAULT '',
+  created_at TEXT,
+  updated_at TEXT,
+  resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS verification_checks (
+  task_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'cross',
+  result TEXT NOT NULL,
+  value TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  checked_at TEXT,
+  PRIMARY KEY (task_id, source, role)
+);
+
 CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_name);
 CREATE INDEX IF NOT EXISTS idx_events_level ON events(level);
 CREATE INDEX IF NOT EXISTS idx_events_status ON events(status);
+CREATE INDEX IF NOT EXISTS idx_obs_entity_factor ON source_observations(entity_name, factor_code, source, id);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON verification_tasks(status, created_at);
 """
 
 

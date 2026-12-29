@@ -75,6 +75,12 @@ C:/Python314/python -X utf8 -m src.main_agent.cli run --report
 
 # 本地统计
 C:/Python314/python -X utf8 -m src.main_agent.cli stats
+
+# 多源核验（主源 + 交叉源 + 触发式补采）
+C:/Python314/python -X utf8 -m src.main_agent.cli route
+C:/Python314/python -X utf8 -m src.main_agent.cli verify --status pending
+C:/Python314/python -X utf8 -m src.main_agent.cli verify --supplement
+C:/Python314/python -X utf8 scripts/verify_daily.py --sources tyc
 ```
 
 > 生产解释器为 `C:\Python314\python`（已装 requests / playwright）。bash 默认 python 无 requests，测试务必用完整路径。
