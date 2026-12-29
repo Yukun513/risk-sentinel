@@ -32,3 +32,8 @@ chrome-profiles/
 data/weekly/
 data/weekly_reports.json
 data/mr1_changes*.json
+data/rotation_*.json
+data/verification_queue.json
+data/slot_run.log
+data/manual/
+data/locks/

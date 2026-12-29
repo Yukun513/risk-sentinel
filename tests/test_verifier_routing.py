@@ -244,5 +244,57 @@ class TestRunSupplementScript(unittest.TestCase):
             self.assertIn("甲公司", todo["sources"]["manual_gsxt"]["entities"])
 
 
+class TestSlotsAndManualIngest(unittest.TestCase):
+    def test_ingest_manual_build_row(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ingest_manual", ROOT / "scripts" / "ingest_manual.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        rec = {"企业名称": "甲公司", "因子编号": "24", "事件日期": "2026-12-29",
+               "事件摘要": "新增股权冻结", "案号": "（2026）川01执1号", "来源": "manual_gsxt"}
+        row = mod.build_t2_row(rec)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["事件二级"], "24 股权冻结")
+        self.assertEqual(row["事件一级"], ["司法执行"])
+        self.assertEqual(row["严重度"], ["P0"])
+        self.assertEqual(row["_source"], "manual_gsxt")
+        self.assertEqual(row["_result"], "confirmed")
+        # 用事件二级名称也能解析
+        rec2 = {"企业名称": "甲公司", "事件二级": "27 破产受理重整清算", "日期": "2026-12-29"}
+        self.assertEqual(mod.build_t2_row(rec2)["_factor_code"], "27")
+        self.assertIsNone(mod.build_t2_row({"企业名称": "甲公司", "因子编号": "99"}))
+
+    def test_run_slot_rotation_and_commands(self):
+        import importlib.util
+        from types import SimpleNamespace
+        spec = importlib.util.spec_from_file_location("run_slot", ROOT / "scripts" / "run_slot.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            mod.ROOT = tmp
+            names = [f"公司{i:02d}有限公司" for i in range(31)]
+            (tmp / "entities.json").write_text(json.dumps([{"name": n} for n in names], ensure_ascii=False),
+                                               encoding="utf-8")
+            s = {"watchlist_path": str(tmp / "entities.json")}
+            args = SimpleNamespace(config=None, rotate=0)
+            cmds1 = mod._slot_commands("tyc-basic", args, s)
+            self.assertEqual(cmds1[0][0], "tyc-basic")
+            cmd1 = " ".join(cmds1[0][1])
+            self.assertIn("--entities", cmd1)
+            self.assertIn("公司00", cmd1)
+            self.assertNotIn("公司11", cmd1)
+            cmds2 = mod._slot_commands("tyc-basic", args, s)
+            self.assertIn("公司11", " ".join(cmds2[0][1]))
+            # 轮转游标跨天继续
+            cmds3 = mod._slot_commands("tyc-basic", args, s)
+            self.assertIn("公司22", " ".join(cmds3[0][1]))
+            det = mod._slot_commands("tyc-details", args, s)
+            det_cmd = " ".join(det[0][1])
+            self.assertEqual(det_cmd.count("公司"), 12)  # 6 家公司 × 名称含 2 个“公司”
+            dc = [n for n, _ in mod._slot_commands("diff-card", args, s)]
+            self.assertEqual(dc, ["daily_diff", "verify_daily", "supplement", "sync_t3", "daily_card"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -83,6 +83,11 @@ C:/Python314/python -X utf8 -m src.main_agent.cli verify --supplement
 C:/Python314/python -X utf8 scripts/verify_daily.py --sources tyc
 C:/Python314/python -X utf8 scripts/run_supplement.py --dry-run
 C:/Python314/python -X utf8 scripts/run_supplement.py
+
+# 分时段槽位与人工回灌
+C:/Python314/python -X utf8 scripts/run_slot.py diff-card --dry-run
+powershell -ExecutionPolicy Bypass -File scripts/register_scheduled_tasks.ps1
+C:/Python314/python -X utf8 scripts/ingest_manual.py --dry-run
 ```
 
 > 生产解释器为 `C:\Python314\python`（已装 requests / playwright）。bash 默认 python 无 requests，测试务必用完整路径。

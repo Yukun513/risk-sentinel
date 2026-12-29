@@ -20,6 +20,8 @@ import sys
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 from common_cfg import require_base_token, require_table, settings
+from src.common import db as dbm
+from src.subagents.verifier import workflow as verifier_workflow
 
 _S = settings()
 BASE = require_base_token(_S)
@@ -133,6 +135,73 @@ def aiqicha_lists():
     return res
 
 
+def _pccz_factor(typ_or_title: str) -> str:
+    s = typ_or_title or ""
+    return "26" if ("申请" in s or "审查" in s or "破申" in s) else "27"
+
+
+def _rmfygg_factor(typ: str) -> str | None:
+    t = typ or ""
+    if "破产" in t or "清算" in t:
+        return "26" if ("申请" in t or "审查" in t) else "27"
+    if "拍卖" in t or "变卖" in t:
+        return "25"
+    if "裁判文书" in t:
+        return "19"
+    if "执行" in t:
+        return "20"
+    if "开庭" in t or "传票" in t:
+        return "18"
+    if "起诉状" in t or "上诉状" in t:
+        return "17"
+    return None
+
+
+def _row_source_factor(row: dict) -> tuple[str, str] | None:
+    note = row.get("备注") or ""
+    sub = row.get("事件二级") or ""
+    if "破产网" in note:
+        return "pccz", _pccz_factor(sub)
+    if "人民法院公告网" in note:
+        typ = sub.replace("法院公告（", "").replace("）", "")
+        code = _rmfygg_factor(typ)
+        return ("rmfygg", code) if code else None
+    if "abnormalAjax" in note:
+        return "aiqicha_detail", "11"
+    if "stockFreezeAjax" in note:
+        return "aiqicha_detail", "24"
+    if "equityPledgeAjax" in note:
+        return "aiqicha_detail", "28"
+    return None
+
+
+def _record_verifier(name: str, fetched: dict[tuple[str, str], int], new_rows: list[dict],
+                     run_id: str, day: str, conn) -> None:
+    """把本轮官方源事件计数与新事件写入多源核验队列（失败不影响 T2 写入）。"""
+    for (src, code), cnt in fetched.items():
+        verifier_workflow.record_observation(
+            conn, name, code, src, cnt, run_id=run_id, day=day,
+            meta={"kind": "official_event_count"},
+        )
+    evs = []
+    for row in new_rows:
+        sf = _row_source_factor(row)
+        if not sf:
+            continue
+        src, code = sf
+        nk = f"{name}|{src}|{row.get('事件二级')}|{row.get('案号/文号') or ''}|{str(row.get('事件日期') or '')[:10]}"
+        evs.append({
+            "norm_key": nk, "entity_name": name, "source": src,
+            "title": row.get("事件摘要") or row.get("事件二级") or "",
+            "occur_date": str(row.get("事件日期") or "")[:10],
+            "case_no": row.get("案号/文号") or "",
+            "level": (row.get("严重度") or ["P2"])[0],
+            "detail": {"factor_code": code},
+        })
+    if evs:
+        verifier_workflow.record_new_events(conn, evs, run_id=run_id, day=day)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
@@ -150,6 +219,9 @@ def main():
         ents = [e for e in ents if e.get("name") in only_entities]
     raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
     sess = requests.Session(); sess.headers.update({"User-Agent": UA, "Referer": "https://rmfygg.court.gov.cn/web/rmfyportal/noticeinfo"})
+    day = time.strftime("%Y-%m-%d")
+    run_id = f"official-{day}"
+    conn = dbm.connect(_S["db_path"])
 
     # existing T2 keys
     existing = {}
@@ -173,6 +245,12 @@ def main():
         code = (rec.get("tyc_basic") or {}).get("credit_code") or e.get("credit_code") or ""
         status = (rec.get("aiqicha") or {}).get("status") or ""
         keys = existing.get(name, set())
+        fetched: dict[tuple[str, str], int] = {}
+        before = len(new_rows)
+
+        def bump(src, code, n=1):
+            if code:
+                fetched[(src, code)] = fetched.get((src, code), 0) + n
 
         def add(row, k):
             if k in keys:
@@ -180,6 +258,7 @@ def main():
             keys.add(k); new_rows.append(row)
 
         for p in (pccz_search(name) if do_pccz else []):
+            bump("pccz", _pccz_factor((p.get("type") or "") + " " + (p.get("title") or "")))
             k = ("破产案件公告", p["id"], p["date"])
             add({"企业名称": name, "统一社会信用代码": code, "当前存续状态": status, "主体类别": ["朗基系"], "与我方关系": ["自有托管"],
                  "事件日期": (p["date"] + " 00:00") if p["date"] else "", "事件一级": ["破产"], "事件二级": f"破产公告（{p['type']}）",
@@ -188,6 +267,7 @@ def main():
                  "原文链接": p["url"], "处置状态": ["待确认"], "备注": "官方源：破产网"}, k)
         for x in (rmfygg_search(sess, name) if do_rmfy else []):
             typ = x["type"] or "法院公告"
+            bump("rmfygg", _rmfygg_factor(typ))
             cat = "破产" if ("破产" in typ or "清算" in typ) else "司法执行"
             k = (f"法院公告（{typ}）", x["uuid"], x["date"])
             add({"企业名称": name, "统一社会信用代码": code, "当前存续状态": status, "主体类别": ["朗基系"], "与我方关系": ["自有托管"],
@@ -197,6 +277,7 @@ def main():
                  "原文链接": x["url"], "处置状态": ["待确认"], "备注": "官方源：人民法院公告网"}, k)
         if name in aqc:
             for it in aqc[name]["lists"].get("abnormalAjax") or []:
+                bump("aiqicha_detail", "11")
                 k = ("经营异常", "", it.get("enterDate") or "")
                 add({"企业名称": name, "统一社会信用代码": code, "当前存续状态": status, "主体类别": ["朗基系"], "与我方关系": ["自有托管"],
                      "事件日期": (it.get("enterDate") or "") + " 00:00" if it.get("enterDate") else "", "事件一级": ["信用"], "事件二级": "经营异常",
@@ -204,6 +285,7 @@ def main():
                      "严重度": ["P1"], "对我方影响": "经营/信用异常，影响履约能力", "建议动作": "核实异常原因与移出条件",
                      "原文链接": "https://aiqicha.baidu.com/", "处置状态": ["待确认"], "备注": "爱企查 abnormalAjax"}, k)
             for it in aqc[name]["lists"].get("stockFreezeAjax") or []:
+                bump("aiqicha_detail", "24")
                 k = ("股权冻结", it.get("notificationNumber") or "", "")
                 add({"企业名称": name, "统一社会信用代码": code, "当前存续状态": status, "主体类别": ["朗基系"], "与我方关系": ["自有托管"],
                      "事件一级": ["司法执行"], "事件二级": "股权冻结", "案号/文号": it.get("notificationNumber") or "",
@@ -211,6 +293,7 @@ def main():
                      "严重度": ["P0"], "对我方影响": "股权处置权受限/控制权可能变化", "建议动作": "核实冻结期限与申请执行人",
                      "原文链接": "https://aiqicha.baidu.com" + (it.get("detailUrl") or ""), "处置状态": ["待确认"], "备注": "爱企查 stockFreezeAjax"}, k)
             for it in aqc[name]["lists"].get("equityPledgeAjax") or []:
+                bump("aiqicha_detail", "28")
                 k = ("股权出质", it.get("licenseNumber") or "", it.get("issueDate") or "")
                 add({"企业名称": name, "统一社会信用代码": code, "当前存续状态": status, "主体类别": ["朗基系"], "与我方关系": ["自有托管"],
                      "事件日期": (it.get("issueDate") or "") + " 00:00" if it.get("issueDate") else "", "事件一级": ["担保抵押"], "事件二级": "股权出质",
@@ -218,8 +301,13 @@ def main():
                      "案号/文号": it.get("licenseNumber") or "", "严重度": ["P1"], "对我方影响": "股权已出质，处置/优先权可能受影响",
                      "建议动作": "核实质权人与出质登记", "原文链接": "https://aiqicha.baidu.com" + (it.get("detailUrl") or ""),
                      "处置状态": ["待确认"], "备注": "爱企查 equityPledgeAjax"}, k)
+        try:
+            _record_verifier(name, fetched, new_rows[before:], run_id, day, conn)
+        except Exception as ex:  # noqa: BLE001  核验记录失败不阻断 T2 写入
+            print("verifier ERR", name, str(ex)[:120])
         if args.delay:
             time.sleep(args.delay)
+    conn.close()
     print("new rows", len(new_rows))
     for i in range(0, len(new_rows), 200):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
