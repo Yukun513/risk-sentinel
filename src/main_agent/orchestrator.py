@@ -28,7 +28,6 @@ from src.subagents.collector import (
 )
 from src.subagents.normalizer.events import build_events
 from src.subagents.rules.engine import apply_rules
-from src.subagents.weekly_report import agent as weekly_agent
 
 
 class _LiveAdapter:
@@ -201,7 +200,9 @@ def run(
 def run_weekly(week: str | None = None, start: str | None = None, end: str | None = None,
                publish: bool = False, send: bool = False, offline: bool = False,
                cfg_path: str | None = None) -> dict:
-    """周报子 Agent：由主 Agent 统一入口调度。"""
+    """周报子 Agent：由主 Agent 统一入口调度（懒加载，避免日常三源采集依赖 matplotlib）。"""
+    from src.subagents.weekly_report import agent as weekly_agent
+
     return weekly_agent.run(
         week=week, start=start, end=end, publish=publish, send=send,
         offline=offline, cfg_path=cfg_path,
