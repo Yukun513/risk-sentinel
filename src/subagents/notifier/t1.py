@@ -27,6 +27,7 @@ import json
 from pathlib import Path
 
 from src.common.timeutil import now_iso
+from src.common import weights as weight_mod
 from src.subagents.normalizer.factors import (
     DEFAULT_ACCUMULATE_CODES,
     FACTORS,
@@ -147,6 +148,7 @@ def plan_t1_updates(
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
     accumulate_codes: set[str] | None = None,
+    factor_weights: dict[str, float] | None = None,
 ) -> tuple[dict[str, dict], dict[str, list[tuple]], list[dict], set[str]]:
     """纯计算生成 T1 更新计划。
 
@@ -276,6 +278,10 @@ def plan_t1_updates(
         if abn_total != _num(fields.get("异常总条数")):
             upd["异常总条数"] = abn_total
 
+        score = weight_mod.weighted_score(new_vals, factor_weights)
+        if score != _num(fields.get(weight_mod.SCORE_FIELD)) or weight_mod.SCORE_FIELD not in fields:
+            upd[weight_mod.SCORE_FIELD] = score
+
         best_rank = _LEVEL_RANK.get(str(_one(fields.get("当前最高风险")) or ""), 0)
         # 风险等级只跟随实际计入 T1 的事件，避免未累加的公告事件把 T1 风险等级拉高
         for r in (pending_acc if mode == "accumulate" else ent_events):
@@ -352,6 +358,7 @@ def sync_t1(
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
     accumulate_codes: set[str] | None = None,
+    factor_weights: dict[str, float] | None = None,
 ) -> dict:
     """读取飞书 T1，计算并（非 dry_run 时）批量更新 35 因子列与汇总列。
 
@@ -369,6 +376,7 @@ def sync_t1(
         conn, recs, mode=mode, stock_policy=stock_policy, sources=sources,
         seed_existing=seed_existing, baseline_cutoff=baseline_cutoff,
         accumulate_codes=accumulate_codes,
+        factor_weights=factor_weights or weight_mod.load_weights(cfg),
     )
     if dry_run or not updates:
         # 首次真实同步即使没有字段变化，也记录基线哨兵（下次起只累加新入库事件）

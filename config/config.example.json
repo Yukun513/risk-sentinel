@@ -61,5 +61,6 @@
     "t1_stock_policy": "max",
     "report_chat_id": ""
   },
-  "routing": {}
+  "routing": {},
+  "factor_weights_path": "config/factor_weights.json"
 }

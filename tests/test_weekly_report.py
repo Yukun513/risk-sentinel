@@ -68,10 +68,12 @@ class TestReport(unittest.TestCase):
         md = report.build_report(t1, t2, ev, "2026-12-21", "2026-12-27", "2026-12-29 10:45",
                                  chart_dashboard="reports/charts/a.png", chart_panorama="reports/charts/b.png")
         for key in ("## 一、本周结论与全景", "### 本周风险一图看懂", "## 二、公司逐一说明",
-                    "### 1. 测试公司｜P1｜本周新增 2 起", "## 三、下周行动计划",
-                    "## 四、持续跟踪与数据说明", "## 五、本周概览总表与明细", "## 附表 A"):
+                    "### 1. 测试公司｜P1｜本周新增 2 起",
+                    "## 三、持续跟踪与数据说明", "## 四、本周概览总表与明细", "## 附表 A"):
             self.assertIn(key, md)
         self.assertIn("P1 1 起、P2 1 起、P0 0 起", md)
+        self.assertIn("核心高风险新增", md)
+        self.assertNotIn("下周行动计划", md)
         self.assertIn("https://example.com/a", md)
 
     def test_charts_render(self):

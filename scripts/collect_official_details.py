@@ -175,6 +175,19 @@ def _row_source_factor(row: dict) -> tuple[str, str] | None:
     return None
 
 
+def _party_fields(text: str) -> dict:
+    import re
+    out = {}
+    for key, label in (("plaintiff", "原告|上诉人|申请人"), ("defendant", "被告|被上诉人|被申请人|被执行人")):
+        m = re.search(rf"(?:{label})\s*[:：]\s*([^；;，,。\n]{{2,60}})", text or "")
+        if m:
+            out["原告/申请人" if key == "plaintiff" else "被告/被申请人"] = m.group(1).strip()
+    m = re.search(r"执行标的(?:金额)?\s*[:：]?\s*([\d,，.]+\s*(?:万)?元?)", text or "")
+    if m:
+        out["执行标的"] = m.group(1).strip()
+    return out
+
+
 def _record_verifier(name: str, fetched: dict[tuple[str, str], int], new_rows: list[dict],
                      run_id: str, day: str, conn) -> None:
     """把本轮官方源事件计数与新事件写入多源核验队列（失败不影响 T2 写入）。"""
@@ -264,7 +277,8 @@ def main():
                  "事件日期": (p["date"] + " 00:00") if p["date"] else "", "事件一级": ["破产"], "事件二级": f"破产公告（{p['type']}）",
                  "事件摘要": p["title"][:200], "法院/机关": p["court"], "严重度": ["P0"],
                  "对我方影响": "可能影响债权申报/受偿顺序", "建议动作": "核实案号、法院与债权申报截止日",
-                 "原文链接": p["url"], "处置状态": ["待确认"], "备注": "官方源：破产网"}, k)
+                 "原文链接": p["url"], "处置状态": ["待确认"], "备注": "官方源：破产网",
+                 "被告/被申请人": name, "置信度": 95}, k)
         for x in (rmfygg_search(sess, name) if do_rmfy else []):
             typ = x["type"] or "法院公告"
             bump("rmfygg", _rmfygg_factor(typ))
@@ -274,7 +288,8 @@ def main():
                  "事件日期": (x["date"] + " 00:00") if x["date"] else "", "事件一级": [cat], "事件二级": f"法院公告（{typ}）",
                  "事件摘要": f"{x['people']}｜{x['content'][:160]}", "法院/机关": x["court"], "严重度": ["P2"],
                  "对我方影响": "需核查是否涉及我方债权/诉讼权利", "建议动作": "核实公告原文与送达/答辩期限",
-                 "原文链接": x["url"], "处置状态": ["待确认"], "备注": "官方源：人民法院公告网"}, k)
+                 "原文链接": x["url"], "处置状态": ["待确认"], "备注": "官方源：人民法院公告网",
+                 **_party_fields(f"{x.get('people','')} {x.get('content','')}"), "置信度": 90}, k)
         if name in aqc:
             for it in aqc[name]["lists"].get("abnormalAjax") or []:
                 bump("aiqicha_detail", "11")
@@ -283,7 +298,8 @@ def main():
                      "事件日期": (it.get("enterDate") or "") + " 00:00" if it.get("enterDate") else "", "事件一级": ["信用"], "事件二级": "经营异常",
                      "事件摘要": f"列入原因：{it.get('enterReason','')}｜决定机关：{it.get('authority','')}", "法院/机关": it.get("authority") or "",
                      "严重度": ["P1"], "对我方影响": "经营/信用异常，影响履约能力", "建议动作": "核实异常原因与移出条件",
-                     "原文链接": "https://aiqicha.baidu.com/", "处置状态": ["待确认"], "备注": "爱企查 abnormalAjax"}, k)
+                     "原文链接": "https://aiqicha.baidu.com/", "处置状态": ["待确认"], "备注": "爱企查 abnormalAjax",
+                     "置信度": 80}, k)
             for it in aqc[name]["lists"].get("stockFreezeAjax") or []:
                 bump("aiqicha_detail", "24")
                 k = ("股权冻结", it.get("notificationNumber") or "", "")
@@ -291,7 +307,8 @@ def main():
                      "事件一级": ["司法执行"], "事件二级": "股权冻结", "案号/文号": it.get("notificationNumber") or "",
                      "事件摘要": f"被执行人：{it.get('beExecutedPerson','')}｜冻结金额：{it.get('equalityAmount','')}｜状态：{it.get('status','')}",
                      "严重度": ["P0"], "对我方影响": "股权处置权受限/控制权可能变化", "建议动作": "核实冻结期限与申请执行人",
-                     "原文链接": "https://aiqicha.baidu.com" + (it.get("detailUrl") or ""), "处置状态": ["待确认"], "备注": "爱企查 stockFreezeAjax"}, k)
+                     "原文链接": "https://aiqicha.baidu.com" + (it.get("detailUrl") or ""), "处置状态": ["待确认"], "备注": "爱企查 stockFreezeAjax",
+                     "置信度": 80}, k)
             for it in aqc[name]["lists"].get("equityPledgeAjax") or []:
                 bump("aiqicha_detail", "28")
                 k = ("股权出质", it.get("licenseNumber") or "", it.get("issueDate") or "")
@@ -300,7 +317,7 @@ def main():
                      "事件摘要": f"出质人：{it.get('equalityPledgor','')}｜质权人：{it.get('equalityPawnee','')}｜状态：{it.get('equalityPledgeStatusCode','')}",
                      "案号/文号": it.get("licenseNumber") or "", "严重度": ["P1"], "对我方影响": "股权已出质，处置/优先权可能受影响",
                      "建议动作": "核实质权人与出质登记", "原文链接": "https://aiqicha.baidu.com" + (it.get("detailUrl") or ""),
-                     "处置状态": ["待确认"], "备注": "爱企查 equityPledgeAjax"}, k)
+                     "处置状态": ["待确认"], "备注": "爱企查 equityPledgeAjax", "置信度": 80}, k)
         try:
             _record_verifier(name, fetched, new_rows[before:], run_id, day, conn)
         except Exception as ex:  # noqa: BLE001  核验记录失败不阻断 T2 写入

@@ -160,6 +160,9 @@ def parse_tables(tables, name, code, status, only_factors=None):
                 "对我方影响": "税收优先权/受偿顺序可能受影响" if typ == "欠税公告" else "偿债能力/查封顺位可能受影响",
                 "建议动作": "核实欠税金额与发生时间" if typ == "欠税公告" else "核实案号、金额与查封顺位",
                 "原文链接": url, "处置状态": ["待确认"], "备注": "天眼查明细页",
+                "置信度": 75,
+                "被告/被申请人": name if typ in ("被执行人", "终本案件", "失信被执行人", "限制高消费") else "",
+                "执行标的": (f"{amt:,.2f} 元" if amt is not None else ""),
             })
     return rows
 

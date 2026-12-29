@@ -39,13 +39,14 @@ def _canonical_factor_labels(ev: dict) -> tuple[str, str]:
 T2_FIELDS = {
     "事件ID", "企业名称", "统一社会信用代码", "主体类别", "与我方关系", "当前存续状态",
     "事件日期", "事件一级", "事件二级", "事件摘要", "变动前", "变动后", "严重度",
-    "案号/文号", "法院/机关", "涉及金额", "对我方影响", "建议动作", "处置状态",
+    "案号/文号", "法院/机关", "涉及金额", "原告/申请人", "被告/被申请人", "执行标的",
+    "置信度", "对我方影响", "建议动作", "处置状态",
     "原文链接", "关联项目/资产包", "责任跟进人", "备注",
 }
 T3_FIELDS = {
     "日期", "新增日期", "今日状态", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
-    "变动前", "变动后", "严重度", "对我方影响", "建议动作", "处置状态",
-    "备注", "原文链接",
+    "变动前", "变动后", "严重度", "法院/机关", "原告/申请人", "被告/被申请人", "执行标的", "置信度",
+    "对我方影响", "建议动作", "处置状态", "备注", "原文链接",
 }
 T6_FIELDS = {
     "记录ID", "查询时间", "数据源", "企业名称", "值/摘要", "原文链接", "来源层级",
@@ -200,6 +201,20 @@ def _summary(ev: dict) -> str:
     return str(a.get("summary") or ev.get("title") or ev.get("subcategory") or "")
 
 
+def _join(v) -> str:
+    if isinstance(v, list):
+        return "、".join(str(x) for x in v if x not in (None, ""))
+    return "" if v is None else str(v)
+
+
+def _party_fields(ev: dict) -> dict:
+    extra = ((ev.get("detail") or {}).get("extra") or {}) if isinstance(ev.get("detail"), dict) else {}
+    plaintiff = extra.get("plaintiff") or extra.get("applicant") or _join(extra.get("applicants"))
+    defendant = extra.get("defendant") or extra.get("respondent") or _join(extra.get("respondents"))
+    target = extra.get("execution_target") or extra.get("target_amount") or ""
+    return {"原告/申请人": plaintiff, "被告/被申请人": defendant, "执行标的": target}
+
+
 def _advice(ev: dict) -> tuple[str, str]:
     from src.subagents.normalizer.factors import default_impact_action, parse_factor
 
@@ -244,6 +259,8 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
         "严重度": ev["level"],
         "案号/文号": ev.get("case_no") or "",
         "法院/机关": ev.get("court") or "",
+        **_party_fields(ev),
+        "置信度": int(ev.get("confidence") or 0) if ev.get("confidence") is not None else "",
         "对我方影响": impact,
         "建议动作": action,
         "处置状态": "待确认",
@@ -272,6 +289,9 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
         "变动前": str(extra.get("before") or ""),
         "变动后": str(extra.get("after") or ""),
         "严重度": ev["level"] if ev["level"] in SEVERITIES else "P2",
+        "法院/机关": ev.get("court") or "",
+        **_party_fields(ev),
+        "置信度": int(ev.get("confidence") or 0) if ev.get("confidence") is not None else "",
         "对我方影响": impact,
         "建议动作": action,
         "处置状态": "待确认",
@@ -309,12 +329,15 @@ def build_daily_t3_rows(events: list[dict], entity_map: dict[str, dict] | None =
         impacts = "；".join(dict.fromkeys(_advice(e)[0] for e in evs if _advice(e)[0]))[:400]
         actions = "；".join(dict.fromkeys(_advice(e)[1] for e in evs if _advice(e)[1]))[:400]
         summary = "；".join(f"{i + 1}) {_summary(e)}" for i, e in enumerate(evs))[:900]
+        parties = _party_fields(evs[0])
         rec = {
             "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
             "企业名称": name, "统一社会信用代码": evs[0].get("credit_code") or ent.get("credit_code") or "",
             "今日状态": ["有新增"], "事件一级": [cats[0] if len(set(cats)) == 1 else "其他"],
             "事件二级": f"当日多项新增（{len(evs)}项）", "事件摘要": summary,
-            "严重度": sevs[0] if sevs else "P2", "对我方影响": impacts, "建议动作": actions,
+            "严重度": sevs[0] if sevs else "P2", "法院/机关": evs[0].get("court") or "",
+            **parties, "置信度": int(evs[0].get("confidence") or 0) if evs[0].get("confidence") is not None else "",
+            "对我方影响": impacts, "建议动作": actions,
             "处置状态": "待确认", "备注": f"当日新增 {len(evs)} 项（公司级汇总）",
         }
         rows.append(_clean(rec, T3_FIELDS))

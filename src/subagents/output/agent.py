@@ -49,18 +49,21 @@ def fetch_t3_today(cfg: dict, day: str | None = None) -> list[dict]:
     return [r for r in out if _as_text(r.get("日期"))[:10] == day]
 
 
-def build_daily_card(rows: list[dict], day: str | None = None) -> dict:
+def build_daily_card(rows: list[dict], day: str | None = None, ledger_url: str = "") -> dict:
     day = day or now_cst().strftime("%Y-%m-%d")
     news = [r for r in rows if "有新增" in _as_text(r.get("今日状态"))]
     if news:
         lines = []
         for r in news:
             sev = _as_text(r.get("严重度"))
-            lines.append(
-                f"**{_as_text(r.get('企业名称'))}**｜{sev}\n"
-                f"{_as_text(r.get('事件摘要'))}\n"
-                f"新增日期：{_as_text(r.get('新增日期'))[:10]}"
-            )
+            bits = [f"**{_as_text(r.get('企业名称'))}**｜{sev}", _as_text(r.get("事件摘要"))]
+            for k, label in (("原告/申请人", "原告/申请人"), ("执行标的", "执行标的"),
+                             ("法院/机关", "法院"), ("置信度", "置信度")):
+                v = _as_text(r.get(k))
+                if v:
+                    bits.append(f"{label}：{v}")
+            bits.append(f"新增日期：{_as_text(r.get('新增日期'))[:10]}")
+            lines.append("\n".join(bits))
         md = "\n\n".join(lines)
         title = f"企业风险日报 · {day}｜{len(news)} 家公司有新增"
         template = "red"
@@ -68,21 +71,24 @@ def build_daily_card(rows: list[dict], day: str | None = None) -> dict:
         md = "今日无任何公司新增。"
         title = f"企业风险日报 · {day}"
         template = "green"
+    if ledger_url:
+        md = f"{md}\n\n[查看完整台账]({ledger_url})"
     card = {
         "config": {"wide_screen_mode": True},
         "header": {"title": {"tag": "plain_text", "content": title}, "template": template},
         "elements": [{"tag": "markdown", "content": md}],
     }
     return {"title": title, "markdown": md, "card": card, "companies": len(news),
-            "no_new": not news, "day": day}
+            "no_new": not news, "day": day, "ledger_url": ledger_url}
 
 
 def send_daily_card(cfg: dict, day: str | None = None, dry_run: bool = False) -> dict:
     day = day or date.today().isoformat()
     rows = fetch_t3_today(cfg, day)
-    payload = build_daily_card(rows, day)
+    ledger_url = (cfg.get("feishu") or {}).get("base_url") or ""
+    payload = build_daily_card(rows, day, ledger_url=ledger_url)
     if dry_run:
-        return {"ok": True, "dry_run": True, **{k: payload[k] for k in ("title", "markdown", "companies", "no_new", "day")}}
+        return {"ok": True, "dry_run": True, **{k: payload[k] for k in ("title", "markdown", "companies", "no_new", "day", "ledger_url")}}
     fs = cfg["feishu"]
     target = (["--chat-id", fs["report_chat_id"]] if fs.get("report_chat_id")
               else ["--user-id", fs["report_user_id"]])

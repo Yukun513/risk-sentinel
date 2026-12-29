@@ -150,6 +150,22 @@ def _real_case_no(*texts: str) -> str:
     return ""
 
 
+def _party_fields(text: str) -> dict:
+    """从公告正文/当事人串提取原告、被告、申请人、执行标的（有标签才取，绝不猜）。"""
+    out = {}
+    patterns = {
+        "plaintiff": r"(?:原告|上诉人|申请人)\s*[:：]\s*([^；;，,。\n]{2,60})",
+        "defendant": r"(?:被告|被上诉人|被申请人|被执行人)\s*[:：]\s*([^；;，,。\n]{2,60})",
+        "execution_target": r"执行标的(?:金额)?\s*[:：]?\s*([\d,，.]+\s*(?:万)?元?)",
+    }
+    import re
+    for k, pat in patterns.items():
+        m = re.search(pat, text or "")
+        if m:
+            out[k] = m.group(1).strip()
+    return out
+
+
 def _party_of(content: str, name: str, people: str) -> str:
     """尽力从当事人串里截出与目标企业同段的一方，供摘要使用。"""
     for seg in re.split(r"[;；、,，]", people or ""):
@@ -219,6 +235,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                         "notice_code": ncode,
                         "group": group,
                         "tosend_people": party,
+                        **_party_fields(f"{party} {content}"),
                     },
                 )
             )

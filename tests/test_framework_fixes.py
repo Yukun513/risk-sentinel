@@ -71,8 +71,8 @@ class TestWeeklyReportGenericFactors(unittest.TestCase):
         self.assertIn("欠税公告 1 起", md)
         self.assertNotIn("**本周变化**：新增。", md)
         self.assertIn("股权被冻结锁定转让", md)
-        self.assertIn("核实欠税税种/金额", md)
-        self.assertIn("债权申报截止日", md)
+        self.assertIn("欠税反映现金流紧张", md)
+        self.assertNotIn("**建议动作**", md)
 
     def test_no_event_report_uses_actual_entity_count(self):
         md = self._report([])
