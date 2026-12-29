@@ -16,11 +16,12 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T1 = "tblZqMYe4FZBCGG1"
-T2 = "tblbaSUefWWasPmB"
-T3 = "tbllN2u9z1rrzUaC"
-T7 = "tblrQKI8xPdfGwuc"
+import argparse
+
+from common_cfg import require_base_token, require_table, settings
+
+IDENTITY = "user"
+BASE = ""
 
 FACTORS = [
     ("L01", "企业名称变更"), ("L02", "注册地址变更"), ("L03", "经营范围变更"), ("L04", "注册资本变更"),
@@ -50,7 +51,7 @@ def lark(*a):
 
 
 def add_fields(tid, fields):
-    return lark("base", "+field-create", "--base-token", BASE, "--table-id", tid, "--as", "user",
+    return lark("base", "+field-create", "--base-token", BASE, "--table-id", tid, "--as", IDENTITY,
                 "--json", json.dumps(fields, ensure_ascii=False))
 
 
@@ -77,6 +78,18 @@ def level_for(counts):
 
 
 def main():
+    global IDENTITY, BASE
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--t7-id", default="")
+    args = ap.parse_args()
+    s = settings(args.config)
+    IDENTITY = s["identity"]
+    BASE = require_base_token(s)
+    T1 = require_table(s, "t1")
+    T2 = require_table(s, "t2")
+    T3 = require_table(s, "t3")
+    T7 = require_table(s, "t7", args.t7_id)
     raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
 
     # 1. add fields
@@ -118,7 +131,7 @@ def main():
 
     # 2. rename T7
     try:
-        lark("base", "+table-update", "--base-token", BASE, "--table-id", T7, "--as", "user", "--name", "T2a 异常明细")
+        lark("base", "+table-update", "--base-token", BASE, "--table-id", T7, "--as", IDENTITY, "--name", "T2a 异常明细")
         print("renamed T7 -> T2a 异常明细")
     except Exception as e:
         print("rename skip", e)
@@ -126,13 +139,13 @@ def main():
     # 3. delete old T3 fields (empty table)
     for f in ("异常因子", "新增条数", "变动说明"):
         try:
-            lark("base", "+field-delete", "--base-token", BASE, "--table-id", T3, "--as", "user", "--field-id", f, "--yes")
+            lark("base", "+field-delete", "--base-token", BASE, "--table-id", T3, "--as", IDENTITY, "--field-id", f, "--yes")
             print("deleted T3 field", f)
         except Exception as e:
             print("delete skip", f, str(e)[:120])
 
     # 4. T8 我方关联信息
-    r = lark("base", "+table-create", "--base-token", BASE, "--name", "T8 我方关联信息", "--as", "user", "--fields",
+    r = lark("base", "+table-create", "--base-token", BASE, "--name", "T8 我方关联信息", "--as", IDENTITY, "--fields",
              json.dumps([
                  {"name": "企业名称", "type": "text"},
                  {"name": "统一社会信用代码", "type": "text"},
@@ -150,10 +163,10 @@ def main():
     print("T8", t8)
     t8_recs = [{"企业名称": e["name"], "统一社会信用代码": e.get("credit_code") or "",
                 "主体类别": ["朗基系"], "与我方关系": ["自有托管"], "我方角色": ["待补"],
-                "备注": "我方角色/敞口/担保物待业务补充"} for e in json.loads((ROOT / "data/entities.json").read_text(encoding="utf-8"))]
+                "备注": "我方角色/敞口/担保物待业务补充"} for e in json.loads(s["watchlist_path"].read_text(encoding="utf-8"))]
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
         json.dump({"create_records": t8_recs}, f, ensure_ascii=False); tmp = f.name
-    lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", t8, "--as", "user", "--json", f"@{tmp}")
+    lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", t8, "--as", IDENTITY, "--json", f"@{tmp}")
     Path(tmp).unlink(missing_ok=True)
 
     # 5. update T1/T2
@@ -165,7 +178,7 @@ def main():
         return "；".join(f"{fn}{v}" for fn, v in pos[:3]) if pos else "暂无异常"
 
     for table in (T1, T2):
-        r = lark("base", "+record-list", "--base-token", BASE, "--table-id", table, "--as", "user", "--limit", "200", "--format", "json")
+        r = lark("base", "+record-list", "--base-token", BASE, "--table-id", table, "--as", IDENTITY, "--limit", "200", "--format", "json")
         d = r["data"]; f = d["fields"]; rows = d["data"]; rids = d["record_id_list"]; idx = {k: i for i, k in enumerate(f)}
         upd = {}
         for rid, row in zip(rids, rows):
@@ -190,12 +203,12 @@ def main():
             chunk = dict(list(upd.items())[i:i + 50])
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fp:
                 json.dump({"update_records": chunk}, fp, ensure_ascii=False); tmp = fp.name
-            lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", table, "--as", "user", "--json", f"@{tmp}")
+            lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", table, "--as", IDENTITY, "--json", f"@{tmp}")
             Path(tmp).unlink(missing_ok=True)
         print(table, "updated", len(upd))
 
     # 6. T7 朗鸿 5 条补影响/建议 + 挂到 T2
-    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T7, "--as", "user", "--limit", "100", "--format", "json")
+    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T7, "--as", IDENTITY, "--limit", "100", "--format", "json")
     d = r["data"]; f = d["fields"]; rows = d["data"]; rids = d["record_id_list"]; idx = {k: i for i, k in enumerate(f)}
     upd = {}
     for rid, row in zip(rids, rows):
@@ -209,17 +222,17 @@ def main():
     if upd:
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fp:
             json.dump({"update_records": upd}, fp, ensure_ascii=False); tmp = fp.name
-        lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", T7, "--as", "user", "--json", f"@{tmp}")
+        lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", T7, "--as", IDENTITY, "--json", f"@{tmp}")
         Path(tmp).unlink(missing_ok=True)
     print("T7 updated", len(upd))
     link_ids = list(upd.keys())
     flt = json.dumps({"logic": "and", "conditions": [["企业名称", "==", "四川朗鸿房地产开发有限公司"]]}, ensure_ascii=False)
-    r2 = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", "user", "--filter-json", flt, "--limit", "2", "--format", "json")
+    r2 = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--filter-json", flt, "--limit", "2", "--format", "json")
     t2rid = r2["data"]["record_id_list"][0]
     upd2 = {t2rid: {"异常明细": [{"id": x} for x in link_ids]}}
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fp:
         json.dump({"update_records": upd2}, fp, ensure_ascii=False); tmp = fp.name
-    lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", T2, "--as", "user", "--json", f"@{tmp}")
+    lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--json", f"@{tmp}")
     Path(tmp).unlink(missing_ok=True)
     print("T2 linked", t2rid)
 

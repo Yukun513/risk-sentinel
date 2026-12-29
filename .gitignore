@@ -14,8 +14,6 @@ data/evidence*/
 data/raw*/
 data/_lark_tmp/
 data/source/
-# 真实监测名单（含合作/托管关系，本机保留但不入公开仓库；模板见 data/entities.example.json）
-data/entities.json
 data/*.ndjson
 data/t3_*.json
 data/collect*.log

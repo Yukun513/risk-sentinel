@@ -13,7 +13,9 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "data" / "coverage_raw.json"
+from common_cfg import settings
+
+RAW = None
 
 
 def parse_basic(text: str) -> dict:
@@ -42,10 +44,14 @@ def parse_basic(text: str) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true")
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--cdp", default=None)
     args = ap.parse_args()
+    st = settings(args.config)
+    RAW = st["raw_path"]
     raw = json.loads(RAW.read_text(encoding="utf-8"))
     pw = sync_playwright().start()
-    b = pw.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    b = pw.chromium.connect_over_cdp(args.cdp or st["cdp_url"])
     ctx = b.contexts[0]
     page = ctx.new_page()
     n = 0

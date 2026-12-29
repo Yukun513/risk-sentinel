@@ -13,10 +13,11 @@ from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "data" / "coverage_raw.json"
-SNAP_DIR = ROOT / "data" / "snapshots"
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T3 = "tbllN2u9z1rrzUaC"
+import argparse
+
+from common_cfg import require_base_token, require_table, settings
+
+IDENTITY = "user"
 
 FACTORS = [
     ("L01", "01 企业名称变更"), ("L02", "02 注册地址变更"), ("L03", "03 经营范围变更"),
@@ -102,7 +103,16 @@ def severity_for(lid):
 
 
 def main():
-    raw = json.loads(RAW.read_text(encoding="utf-8"))
+    global IDENTITY
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    args = ap.parse_args()
+    s = settings(args.config)
+    IDENTITY = s["identity"]
+    BASE = require_base_token(s)
+    T3 = require_table(s, "t3")
+    raw = json.loads(s["raw_path"].read_text(encoding="utf-8"))
+    SNAP_DIR = s["snap_dir"]
     cur = current_state(raw)
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     today = date.today().isoformat()
@@ -189,7 +199,7 @@ def main():
             tmp = f.name
         try:
             r = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T3,
-                     "--as", "user", "--json", f"@{tmp}")
+                     "--as", IDENTITY, "--json", f"@{tmp}")
             print("new records", len(r["data"].get("record_id_list") or []))
         finally:
             Path(tmp).unlink(missing_ok=True)

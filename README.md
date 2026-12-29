@@ -5,7 +5,7 @@
 > 代码基线：朱紫怡 `cashcan-capital/risk-monitor`（2026-12-28 覆盖导入）。
 > 在线采集器移植自哨兵已验证实现，改造为 `RawItem` 契约下的纯适配器。
 
-飞书台账：见本地 `config/runtime.json`（`feishu.base_url`，不入库）
+飞书台账：https://vzyjg03bu3.feishu.cn/base/AqycbtJf6aTxe1sWVDLcKIh8nVe
 
 ---
 
@@ -66,7 +66,7 @@ C:/Python314/python -X utf8 -m src.main_agent.cli stats
 ```
 config/runtime.json          运行时配置（路径、源、限频、飞书表 ID）——gitignore
 config/config.example.json   配置样例（脱敏）
-data/entities.json           T1 主体清单（本机真实名单，gitignore 不入库；模板见 entities.example.json）
+data/entities.json           T1 主体清单（31 家，含信用代码/主体类别/与我方关系）
 data/risk_monitor.db         本地事件库 + aqc_snapshot 快照（gitignore）
 data/evidence/               事件证据文件（gitignore）
 src/main_agent/              主 Agent：编排、run 记录、统计
@@ -82,7 +82,7 @@ src/subagents/normalizer/    主体匹配、事件分类、幂等键
 src/subagents/rules/         分级规则兜底
 src/subagents/notifier/      飞书写入（T2/T3/T6/T7）
 src/common/                  配置、SQLite、限频、时间
-tests/                       单测（test_mvp 8 + test_porting 18 + test_integration_fixes 14 = 40 项）
+tests/                       单测（test_mvp 8 + test_porting 18 + test_integration_fixes 14 + test_scripts_config 5 = 45 项）
 ```
 
 ## 4. 适配器契约
@@ -123,7 +123,7 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
 
 ## 7. 测试结果（2026-12-29 更新）
 
-- 单测：40 项全部通过（含旧库自动迁移、T2 主体属性落库、T6 口径、多表同步、同日多次 delta 幂等、翻页限频与日配额持久化）；
+- 单测：45 项全部通过（含旧库自动迁移、T2 主体属性落库、T6 口径、多表同步、同日多次 delta 幂等、翻页限频与日配额持久化、scripts 去硬编码）；
 - rmfygg 实测：朗基地产 21 条公告全命中，案号提取正常；
 - pccz 实测：cbt 参数有效（已知破产企业命中 10 条），朗基两家确无破产公告；
 - aiqicha 实测：登录态有效（`logged_in:1`），首扫建基线不产事件，改快照后正确检出 +3；
@@ -135,7 +135,12 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
 1. **本地源库缺失**：`data/source/{bankruptcy.db, ali_assets.db}` 不存在，两个 db 型适配器默认不启用（不影响三源在线采集）；`orchestrator.DEFAULT_SOURCES` 已只含在线三源。
 2. **T7 未建**：`config.runtime.json` 的 `tables.t7` 为空，`send_report` 会跳过写 T7 并返回提示，不抛错。
 3. **aiqicha 无明细**：免费账号查不到司法明细，只能做总量 delta；明细归因需人工登录核查。
-4. **`scripts/` 下多为历史一次性脚本**：`daily_diff.py` 等依赖已缺失的 `data/coverage_raw.json`，与本流水线无耦合。
+4. **`scripts/` 已统一从 `config/runtime.json` 读配置**（公共模块 `scripts/common_cfg.py`，支持 `--config` 或环境变量 `RISK_CONFIG`）：
+   - 表 ID / Base token / `--as` 身份不再写死，全部取自 `feishu.tables` / `feishu.base_token` / `feishu.identity`；
+   - CDP 地址取自 `sources.cdp_url`（默认 `http://127.0.0.1:9222`，可被 `--cdp` 或 `RISK_CDP_URL` 覆盖）；
+   - `run_daily.bat` 已改为按脚本所在目录定位仓库并运行新流水线（`cli run --feishu`），可用 `RISK_PYTHON` / `RISK_CONFIG` 覆盖解释器与配置路径；
+   - 注意口径：`register_coverage.py` 面向旧版「35 标签总表 / 查询核验表」，需显式传 `--t1-id/--t3-id`（或配 `feishu.tables.legacy_t1/legacy_t3`）；`apply_v2/v3`、`rebuild_base*` 为一次性改表/重建脚本（会改表删表），重建脚本默认**不删旧 Base**，只有显式设置 `RISK_OLD_BASE_TOKEN` 才删，且生成后需人工核对并把小写键 `tables` 同步回 `runtime.json`；
+   - 采集类旧脚本（`collect_commercial.py` 等）仍依赖 `data/coverage_raw.json` 和 CDP 浏览器登录态，与新 `RawItem` 流水线分开使用。
 5. **计划任务**：如曾注册 `Sentinel*` 计划任务，需手动核查残留：`schtasks /query /fo LIST | findstr Sentinel`。
 
 ## 9. 下一步

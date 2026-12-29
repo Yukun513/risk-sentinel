@@ -16,7 +16,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OLD_BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
+import os
+
+from common_cfg import base_url_for, settings
+
+IDENTITY = "user"
 
 SRC_OPTIONS = [
     "企查查", "天眼查", "启信宝", "爱企查", "gsxt", "信用中国", "执行网", "破产网",
@@ -81,19 +85,26 @@ T1_FIELDS = [
 ]
 
 def build():
-    # 1) delete old base
-    print("deleting old base...")
-    try:
-        lark("drive", "+delete", "--file-token", OLD_BASE, "--type", "bitable", "--as", "user", "--yes")
-        print("old base deleted")
-    except Exception as e:
-        print("delete old base skipped:", e)
+    global IDENTITY
+    s = settings()
+    IDENTITY = s["identity"]
+    # 1) 仅当显式设置 RISK_OLD_BASE_TOKEN 时才删除旧 Base，绝不默认删当前生产库
+    old_base = os.environ.get("RISK_OLD_BASE_TOKEN") or ""
+    if old_base:
+        print(f"deleting explicitly specified old base: {old_base} ...")
+        try:
+            lark("drive", "+delete", "--file-token", old_base, "--type", "bitable", "--as", IDENTITY, "--yes")
+            print("old base deleted")
+        except Exception as e:
+            print("delete old base skipped:", e)
+    else:
+        print("skip delete old base (未设置 RISK_OLD_BASE_TOKEN，默认不删除任何现有 Base)")
 
     # 2) create base with T1
     print("creating base...")
     d = lark(
         "base", "+base-create", "--name", "合作主体风险监测", "--table-name", "T1 监控主体",
-        "--time-zone", "Asia/Shanghai", "--as", "user",
+        "--time-zone", "Asia/Shanghai", "--as", IDENTITY,
         "--fields", json.dumps(T1_FIELDS, ensure_ascii=False),
     )
     base = d["data"]["base"]["base_token"]
@@ -103,7 +114,7 @@ def build():
 
     def add_table(key, name, fields):
         print("creating", key, name)
-        r = lark("base", "+table-create", "--base-token", base, "--name", name, "--as", "user",
+        r = lark("base", "+table-create", "--base-token", base, "--name", name, "--as", IDENTITY,
                  "--fields", json.dumps(fields, ensure_ascii=False))
         tid = r["data"]["table"]["id"]
         tables[key] = tid
@@ -111,7 +122,7 @@ def build():
         return tid
 
     # self link on T1
-    lark("base", "+field-create", "--base-token", base, "--table-id", t1, "--as", "user",
+    lark("base", "+field-create", "--base-token", base, "--table-id", t1, "--as", IDENTITY,
          "--json", json.dumps(link("关联主体", t1), ensure_ascii=False))
 
     # T2
@@ -199,7 +210,7 @@ def build():
         link("关联事件", t3), link("关联工单", t8), t("备注"),
     ])
     # add 关联冲突 to T3
-    lark("base", "+field-create", "--base-token", base, "--table-id", t3, "--as", "user",
+    lark("base", "+field-create", "--base-token", base, "--table-id", t3, "--as", IDENTITY,
          "--json", json.dumps(link("关联冲突", t5), ensure_ascii=False))
 
     # T4 observations
@@ -251,7 +262,7 @@ def build():
     ])
 
     # seed T1
-    ents = json.loads((ROOT / "data/entities.json").read_text(encoding="utf-8"))
+    ents = json.loads(s["watchlist_path"].read_text(encoding="utf-8"))
     recs = [{
         "主体名称": e["name"], "统一社会信用代码": e.get("credit_code") or "",
         "主体类别": ["朗基系"], "与我方关系": ["自有托管"], "标签": ["自有托管"],
@@ -261,11 +272,12 @@ def build():
     with open(ROOT / ".tmp_seed.json", "w", encoding="utf-8") as f:
         json.dump({"create_records": recs}, f, ensure_ascii=False)
     lark("base", "+record-batch-create", "--base-token", base, "--table-id", t1,
-         "--as", "user", "--json", f"@{ROOT / '.tmp_seed.json'}")
+         "--as", IDENTITY, "--json", f"@{ROOT / '.tmp_seed.json'}")
     print("seeded", len(recs))
 
-    out = {"base_token": base, "base_url": f"https://vzyjg03bu3.feishu.cn/base/{base}", "tables": tables}
+    out = {"base_token": base, "base_url": base_url_for(s, base), "tables": {k.lower(): v for k, v in tables.items()}}
     (ROOT / "config/feishu_base.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("提示：已写 config/feishu_base.json，请核对后把 base_token 与小写键 tables 同步进 config/runtime.json")
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 

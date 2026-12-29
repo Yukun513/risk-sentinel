@@ -1,7 +1,19 @@
 @echo off
-cd /d E:\work_file\risk-monitor
-set PY=E:\work_file\ali-asset-scraper_20261111\ali-asset-scraper\.venv\Scripts\python.exe
+rem Daily run of the online risk-monitor pipeline (no hardcoded drive paths).
+rem Overrides via env vars: RISK_PYTHON (python exe), RISK_CONFIG (config json path).
+rem Extra args are passed through to CLI run, e.g. run_daily.bat --sources rmfygg,pccz
+setlocal
+set "ROOT=%~dp0.."
+pushd "%ROOT%"
+
+if not defined RISK_PYTHON (
+    if exist "C:\Python314\python.exe" (set "RISK_PYTHON=C:\Python314\python.exe") else (set "RISK_PYTHON=python")
+)
+if not defined RISK_CONFIG (set "RISK_CONFIG=config\runtime.json")
+if not exist "data" mkdir "data"
+
 echo ==== %date% %time% ==== >> data\daily_run.log
-"%PY%" -X utf8 scripts\collect_commercial.py --sites tyc --delay 10 --refresh >> data\daily_run.log 2>&1
-"%PY%" -X utf8 scripts\collect_tyc_basic.py --refresh >> data\daily_run.log 2>&1
-"%PY%" -X utf8 scripts\daily_diff.py >> data\daily_run.log 2>&1
+"%RISK_PYTHON%" -X utf8 -m src.main_agent.cli --config "%RISK_CONFIG%" run --feishu %* >> data\daily_run.log 2>&1
+set "RC=%ERRORLEVEL%"
+popd
+exit /b %RC%

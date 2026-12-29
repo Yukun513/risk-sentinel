@@ -6,8 +6,11 @@
   "sources": {
     "bankruptcy_db": "data/source/bankruptcy.db",
     "auction_db": "data/source/ali_assets.db",
-    "aiqicha_profile": "chrome-profiles/aiqicha"
+    "aiqicha_profile": "chrome-profiles/aiqicha",
+    "cdp_url": "http://127.0.0.1:9222"
   },
+  "coverage_raw_path": "data/coverage_raw.json",
+  "snapshots_dir": "data/snapshots",
   "since_days": 400,
   "dry_run": true,
   "pace": {

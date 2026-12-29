@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -93,8 +94,11 @@ class LarkError(RuntimeError):
 
 
 def _exe_cmd() -> list[str]:
-    """node 直调 run.js，避免 .cmd shim 拆坏多行参数。"""
+    """node 直调 run.js，避免 .cmd shim 拆坏多行参数。可用 LARK_CLI_RUN_JS 环境变量覆盖路径。"""
     node = shutil.which("node") or "node"
+    env_js = os.environ.get("LARK_CLI_RUN_JS")
+    if env_js and Path(env_js).exists():
+        return [node, env_js]
     run_js = (
         Path.home() / "AppData" / "Roaming" / "npm" / "node_modules"
         / "@larksuite" / "cli" / "scripts" / "run.js"
@@ -419,7 +423,7 @@ def send_report(cfg: dict, run_id: str, stats: dict, events: list[dict]) -> dict
         [
             "im", "+messages-send",
             "--user-id", fs["report_user_id"],
-            "--as", "user",
+            "--as", fs.get("identity", "user"),
             "--text", text,
         ]
     )

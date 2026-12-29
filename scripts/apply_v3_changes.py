@@ -15,10 +15,12 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T1 = "tblZqMYe4FZBCGG1"
-T2 = "tblbaSUefWWasPmB"
-T2A = "tblrQKI8xPdfGwuc"
+import argparse
+
+from common_cfg import require_base_token, require_table, settings
+
+IDENTITY = "user"
+BASE = ""
 
 FACTORS = [
     ("L01", "企业名称变更"), ("L02", "注册地址变更"), ("L03", "经营范围变更"), ("L04", "注册资本变更"),
@@ -89,22 +91,33 @@ def batch_create(tid, recs):
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
         json.dump({"create_records": recs}, f, ensure_ascii=False); tmp = f.name
     try:
-        return lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", tid, "--as", "user", "--json", f"@{tmp}")
+        return lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", tid, "--as", IDENTITY, "--json", f"@{tmp}")
     finally:
         Path(tmp).unlink(missing_ok=True)
 
 
 def main():
+    global IDENTITY, BASE
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--t2a-id", default="")
+    args = ap.parse_args()
+    s = settings(args.config)
+    IDENTITY = s["identity"]
+    BASE = require_base_token(s)
+    T1 = require_table(s, "t1")
+    T2 = require_table(s, "t2")
+    T2A = require_table(s, "t7", args.t2a_id)
     raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
 
     # 1. T1 add 近期重大事项变化
     try:
-        lark("base", "+field-create", "--base-token", BASE, "--table-id", T1, "--as", "user",
+        lark("base", "+field-create", "--base-token", BASE, "--table-id", T1, "--as", IDENTITY,
              "--json", json.dumps([{"name": "近期重大事项变化", "type": "select", "multiple": False,
                                     "options": [{"name": "是"}, {"name": "否"}]}], ensure_ascii=False))
     except Exception as e:
         print("T1 field skip", str(e)[:100])
-    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T1, "--as", "user", "--limit", "200", "--format", "json")
+    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T1, "--as", IDENTITY, "--limit", "200", "--format", "json")
     d = r["data"]; f = d["fields"]; rows = d["data"]; rids = d["record_id_list"]; idx = {k: i for i, k in enumerate(f)}
     upd = {}
     for rid, row in zip(rids, rows):
@@ -117,14 +130,14 @@ def main():
         chunk = dict(list(upd.items())[i:i + 50])
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fp:
             json.dump({"update_records": chunk}, fp, ensure_ascii=False); tmp = fp.name
-        lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", T1, "--as", "user", "--json", f"@{tmp}")
+        lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", T1, "--as", IDENTITY, "--json", f"@{tmp}")
         Path(tmp).unlink(missing_ok=True)
     print("T1 updated", len(upd))
 
     # 2. read T2a details
     t2a_rows = []
     try:
-        ra = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2A, "--as", "user", "--limit", "200", "--format", "json")
+        ra = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2A, "--as", IDENTITY, "--limit", "200", "--format", "json")
         da = ra["data"]; fa = da["fields"]; idxa = {k: i for i, k in enumerate(fa)}
         for row in da["data"]:
             t2a_rows.append({k: row[i] for k, i in idxa.items() if i < len(row)})
@@ -152,16 +165,16 @@ def main():
         {"name": "处置状态", "type": "select", "multiple": False, "options": [{"name": "待确认"}, {"name": "已确认"}, {"name": "忽略"}, {"name": "转处置"}, {"name": "已处置"}, {"name": "已闭环"}]},
     ]
     try:
-        lark("base", "+field-create", "--base-token", BASE, "--table-id", T2, "--as", "user", "--json", json.dumps(add_fields, ensure_ascii=False))
+        lark("base", "+field-create", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--json", json.dumps(add_fields, ensure_ascii=False))
         print("T2 fields added")
     except Exception as e:
         print("T2 add fields err", str(e)[:150])
 
     # 4. delete old T2 records
-    r2 = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", "user", "--limit", "200", "--format", "json")
+    r2 = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--limit", "200", "--format", "json")
     d2 = r2["data"]; rids = d2["record_id_list"]
     for i in range(0, len(rids), 100):
-        lark("base", "+record-delete", "--base-token", BASE, "--table-id", T2, "--as", "user",
+        lark("base", "+record-delete", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY,
              "--json", json.dumps({"record_id_list": rids[i:i + 100]}), "--yes")
     print("T2 old rows deleted", len(rids))
 
@@ -183,7 +196,7 @@ def main():
             "处置状态": x.get("处置状态") or ["待确认"], "备注": "来自欠税公告明细",
         })
     # other companies summary placeholder
-    ents = json.loads((ROOT / "data/entities.json").read_text(encoding="utf-8"))
+    ents = json.loads(s["watchlist_path"].read_text(encoding="utf-8"))
     for e in ents:
         name = e["name"]
         if name == "四川朗鸿房地产开发有限公司":
@@ -213,33 +226,33 @@ def main():
     # 6. delete T1 link field + T2 obsolete fields
     for tid, field in [(T1, "关联异常明细")]:
         try:
-            lark("base", "+field-delete", "--base-token", BASE, "--table-id", tid, "--as", "user", "--field-id", field, "--yes")
+            lark("base", "+field-delete", "--base-token", BASE, "--table-id", tid, "--as", IDENTITY, "--field-id", field, "--yes")
         except Exception as e:
             print("del field skip", field, str(e)[:100])
     for field in ["异常因子数", "异常总条数", "被执行人", "失信被执行人", "限制高消费", "终本案件", "裁判文书",
                   "开庭公告", "立案信息", "欠税公告", "经营异常", "股权冻结", "股权出质", "行政处罚", "破产",
                   "主要异常摘要", "异常明细"]:
         try:
-            lark("base", "+field-delete", "--base-token", BASE, "--table-id", T2, "--as", "user", "--field-id", field, "--yes")
+            lark("base", "+field-delete", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--field-id", field, "--yes")
             print("deleted T2 field", field)
         except Exception as e:
             print("del skip", field, str(e)[:80])
 
     # 7. delete T2a table
     try:
-        lark("base", "+table-delete", "--base-token", BASE, "--table-id", T2A, "--as", "user", "--yes")
+        lark("base", "+table-delete", "--base-token", BASE, "--table-id", T2A, "--as", IDENTITY, "--yes")
         print("T2a table deleted")
     except Exception as e:
         print("delete T2a skip", str(e)[:120])
 
     # 8. create grouped view on T2
     try:
-        rv = lark("base", "+view-create", "--base-token", BASE, "--table-id", T2, "--as", "user",
+        rv = lark("base", "+view-create", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY,
                   "--json", json.dumps({"name": "按企业分组（行动树）", "type": "grid"}, ensure_ascii=False))
         vid = rv["data"].get("view", {}).get("id") or rv["data"].get("id")
         print("view", vid)
         if vid:
-            lark("base", "+view-set-group", "--base-token", BASE, "--table-id", T2, "--view-id", vid, "--as", "user",
+            lark("base", "+view-set-group", "--base-token", BASE, "--table-id", T2, "--view-id", vid, "--as", IDENTITY,
                  "--json", json.dumps({"group_config": [{"field": "企业名称", "desc": False}, {"field": "事件二级", "desc": False}]}, ensure_ascii=False))
     except Exception as e:
         print("view skip", str(e)[:150])

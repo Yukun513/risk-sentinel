@@ -13,10 +13,11 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T1 = "tbl366VuoIaZaeNd"
-T3 = "tbl2iJGytF63irTl"
-T2 = "tblKibtEts0e8xOQ"
+import argparse
+
+from common_cfg import require_base_token, settings
+
+IDENTITY = "user"
 
 LABELS = {
     "L11": "11 经营异常", "L12": "12 严重违法失信", "L13": "13 行政处罚", "L14": "14 欠税公告",
@@ -51,7 +52,7 @@ def batch_create(table, recs):
             tmp = f.name
         try:
             r = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", table,
-                     "--as", "user", "--json", f"@{tmp}")
+                     "--as", IDENTITY, "--json", f"@{tmp}")
             total += len(r["data"].get("record_id_list") or [])
         finally:
             Path(tmp).unlink(missing_ok=True)
@@ -64,15 +65,28 @@ def batch_update(table, upd):
         tmp = f.name
     try:
         return lark("base", "+record-batch-update", "--base-token", BASE, "--table-id", table,
-                    "--as", "user", "--json", f"@{tmp}")
+                    "--as", IDENTITY, "--json", f"@{tmp}")
     finally:
         Path(tmp).unlink(missing_ok=True)
 
 
 def main():
-    raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
+    global IDENTITY
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--t1-id", default="")
+    ap.add_argument("--t3-id", default="")
+    args = ap.parse_args()
+    s = settings(args.config)
+    IDENTITY = s["identity"]
+    BASE = require_base_token(s)
+    T1 = args.t1_id or s["tables"].get("legacy_t1")
+    T3 = args.t3_id or s["tables"].get("legacy_t3")
+    if not T1 or not T3:
+        raise SystemExit("register_coverage 面向旧版35标签总表/查询核验表结构，请用 --t1-id/--t3-id 或 feishu.tables.legacy_t1/legacy_t3 指定，避免误写当前 T1/T3")
+    raw = json.loads(s["raw_path"].read_text(encoding="utf-8"))
     # T1 map
-    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T1, "--as", "user",
+    r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T1, "--as", IDENTITY,
              "--limit", "200", "--format", "json")
     d = r["data"]; fields = d["fields"]; rows = d["data"]; rids = d["record_id_list"]
     idx = {k: i for i, k in enumerate(fields)}
