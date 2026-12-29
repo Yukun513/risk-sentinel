@@ -18,3 +18,9 @@ data/t3_*.json
 data/collect*.log
 data/daily_run.log
 logs/
+.gitlab_token
+data/mr1/
+data/mr1_changes.json
+data/*.manifest.json
+data/tyc_tables_langhong.json
+reports/

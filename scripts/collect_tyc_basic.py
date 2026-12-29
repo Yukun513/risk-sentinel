@@ -16,6 +16,20 @@ ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "coverage_raw.json"
 
 
+ROLE = {"受益所有人", "实际控制人", "控股股东", "法定代表人", "大股东", "最终受益人", "疑似实际控制人"}
+
+
+def clean_sh_name(x):
+    toks = [t for t in (x or "").split() if t]
+    comp = [t for t in toks if any(k in t for k in ("公司", "企业", "合伙"))]
+    if comp:
+        return max(comp, key=len)
+    names = [t for t in toks if len(t) in (2, 3, 4) and all("\u4e00" <= ch <= "\u9fff" for ch in t) and t not in ROLE and "天眼" not in t and "风险" not in t]
+    if names:
+        return max(names, key=len)
+    return toks[0] if toks else ""
+
+
 def parse_basic(text: str) -> dict:
     out = {}
     m = re.search(r"统一社会信用代码[：:]\s*([0-9A-Z]{18})", text)
@@ -84,7 +98,7 @@ def main():
                     )
                     for r in rows[:10]:
                         if len(r) >= 4:
-                            sh.append({"name": r[1], "ratio": r[2], "capital": r[3]})
+                            sh.append({"name": clean_sh_name(r[1]), "ratio": r[2], "capital": r[3]})
                 except Exception:
                     pass
                 basic["shareholders"] = sh
