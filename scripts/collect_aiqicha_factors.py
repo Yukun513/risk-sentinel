@@ -22,9 +22,14 @@
 登录态：make_session 优先级——CDP 9222 已登录 Chrome → 本地 chrome-profiles/aiqicha 新鲜 Cookie →
 config 的 aiqicha_cookie / 环境变量 AIQICHA_COOKIE 静态兜底；搜索失败时用 CDP 浏览器搜索兜底。
 
+定位说明：
+- 日常定时 aiqicha 槽位走主 Agent 生产流程 `cli daily --sources aiqicha`（run_daily_flow → registrar 写表 → output 发卡）；
+- 本脚本保留给「定向补采 / 离线交接包导出」等纯采集场景；如需立即写表，用 `--register` 显式委托 registrar 子 Agent（T1 默认不写）。
+
 用法：
-    python -X utf8 scripts/collect_aiqicha_factors.py                          # 全量采集（不写飞书）
+    python -X utf8 scripts/collect_aiqicha_factors.py                          # 全量纯采集（不写飞书，导出交接包）
     python -X utf8 scripts/collect_aiqicha_factors.py --entities 甲公司,乙公司 --result-file data/last.json
+    python -X utf8 scripts/collect_aiqicha_factors.py --register              # 采后委托 registrar 写 T2/T3/T6（--register-t1 才写 T1）
 """
 from __future__ import annotations
 

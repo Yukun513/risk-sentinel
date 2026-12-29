@@ -75,10 +75,11 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
     if slot == "session":
         return [("session", _py("check_sessions.py", *common))]
     if slot == "aiqicha":
-        # 纯采集入口：调 aiqicha_adapter（含 CDP Cookie/搜索兜底 + selfIntelData 风险动态），
-        # 只落本地 SQLite/观测文件并导出交接包，飞书写表由写表子 Agent 负责
+        # 走主 Agent 生产流程 cli daily（orchestrator.run_daily_flow）：
+        # 采集（aiqicha_adapter，含 Cookie/搜索兜底与 selfIntelData）→ registrar 统一写 T2/T3/T1/T6 → output 发每日卡片。
+        # 纯采集交接脚本 collect_aiqicha_factors.py 保留给定向补采与离线交接使用。
         return [
-            ("aiqicha-collect", _py("collect_aiqicha_factors.py", *common)),
+            ("aiqicha-daily", _cli(args, "daily", "--sources", "aiqicha")),
         ]
     if slot == "pccz":
         return [("pccz", _py("collect_official_details.py", "--source", "pccz", "--delay", "5", *common))]

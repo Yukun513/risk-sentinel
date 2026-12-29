@@ -130,7 +130,12 @@ def register_events(
 
     if write_t2:
         try:
-            result["t2"] = feishu.sync_events(conn, cfg, to="t2")
+            # 只同步本轮传入事件，避免全局扫描把本库历史积压未同步事件冲刷进 T2
+            result["t2"] = feishu.sync_events(
+                conn, cfg, to="t2",
+                only_norm_keys=[ev["norm_key"] for ev in enriched if ev.get("norm_key")],
+                limit=max(len(enriched), 200),
+            )
         except Exception as e:  # noqa: BLE001
             errors.append(f"t2: {e}")
     if write_t3:

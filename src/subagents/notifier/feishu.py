@@ -504,17 +504,48 @@ def fetch_t2_case_index(cfg: dict) -> dict[tuple[str, str, str], str]:
     return idx
 
 
-def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2") -> dict:
+def _unsynced_by_keys(conn, keys: list[str], table_id: str | None = None) -> list[dict]:
+    """按指定 norm_key 集合查询未同步到目标表的事件（不受全局历史积压影响）。"""
+    clean = [k for k in dict.fromkeys(keys) if k]
+    out: list[dict] = []
+    for i in range(0, len(clean), 400):
+        chunk = clean[i:i + 400]
+        marks = ",".join("?" for _ in chunk)
+        if table_id:
+            sql = f"""SELECT e.* FROM events e
+                      LEFT JOIN feishu_sync f ON f.norm_key = e.norm_key AND f.table_name = ?
+                      WHERE f.norm_key IS NULL AND e.norm_key IN ({marks})
+                      ORDER BY e.created_at ASC"""
+            params = [table_id, *chunk]
+        else:
+            sql = f"""SELECT e.* FROM events e
+                      LEFT JOIN feishu_sync f ON f.norm_key = e.norm_key
+                      WHERE f.norm_key IS NULL AND e.norm_key IN ({marks})
+                      ORDER BY e.created_at ASC"""
+            params = list(chunk)
+        out.extend(dict(r) for r in conn.execute(sql, params).fetchall())
+    return out
+
+
+def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2", only_norm_keys=None) -> dict:
     """把未同步事件写入台账。
 
     to='t2'（默认）：写 T2 异常总表明细行（二级用短名；写前按案号与现网已有明细跨源去重）。
     to='t3'：写 T3 每日新增异常表（仅显式 --table t3 时使用；日常 T3 由 daily_diff.py 每日汇总维护）。
+    only_norm_keys：可选，限定只同步本轮事件的 norm_key 集合（防止把历史积压未同步事件一次性刷进 T2）；
+                    传空列表直接返回 0；None（默认）保持原有全局未同步扫描行为。
     """
     table = (cfg["feishu"].get("tables") or {}).get(to)
     if not table:
         raise LarkError(f"未配置 tables.{to}")
 
-    rows = unsynced_events(conn, limit, table_id=table)
+    if only_norm_keys is not None:
+        key_list = list(only_norm_keys)
+        if not key_list:
+            return {"ok": True, "created": 0, "deduped": 0, "table": to}
+        rows = _unsynced_by_keys(conn, key_list, table_id=table)[:limit] if limit else _unsynced_by_keys(conn, key_list, table_id=table)
+    else:
+        rows = unsynced_events(conn, limit, table_id=table)
     if not rows:
         return {"ok": True, "created": 0, "deduped": 0, "table": to}
 

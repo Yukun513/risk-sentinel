@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .tmp*
 config/runtime.json
+config/secrets.json
 config/feishu_base.json
 tests/fixtures/runtime_test.json
 data/*.db

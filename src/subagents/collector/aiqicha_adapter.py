@@ -176,9 +176,12 @@ def resolve_cookie_str(cfg: dict | None = None) -> str:
     if env_ck.strip():
         return env_ck.strip()
     src = (cfg or {}).get("sources") or {}
-    ck = src.get("aiqicha_cookie") or ""
-    if ck.strip():
-        return ck.strip()
+    ck = str(src.get("aiqicha_cookie") or "").strip()
+    if ck:
+        # 防御：兼容历史被路径拼接污染（如 D:\...\BAIDUID=...）的 Cookie 字符串
+        if "BAIDUID=" in ck and not ck.startswith("BAIDUID="):
+            ck = ck[ck.index("BAIDUID="):]
+        return ck
     fp = src.get("aiqicha_cookie_file") or ""
     if fp:
         p = Path(fp)
