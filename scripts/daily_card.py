@@ -29,8 +29,10 @@ def _cmd():
 def lark(*a):
     p = subprocess.run([*_cmd(), *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = p.stdout
-    try:/n        d = json.loads(out)
-    except json.JSONDecodeError:/n        # lark-cli 分页时 stdout 前会带 "[page 1] fetching..." 日志行
+    try:
+        d = json.loads(out)
+    except json.JSONDecodeError:
+        # lark-cli 分页时 stdout 前会带 "[page 1] fetching..." 日志行
         i = out.find("{")
         d = json.loads(out[i:]) if i >= 0 else {}
     if not d.get("ok"):

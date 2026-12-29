@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RAW = None
 
 import sys
-if str(ROOT / "scripts") not in sys.path:/n    sys.path.insert(0, str(ROOT / "scripts"))
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
 from common_cfg import settings
 
 
