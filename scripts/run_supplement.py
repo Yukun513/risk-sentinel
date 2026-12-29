@@ -74,9 +74,9 @@ def _cmd_for(source: str, entities: list[str], factors: list[str], delay: float)
     if source == "tyc_basic":
         return base + ["--refresh", "--entities", ent_csv]
     if source == "aiqicha_detail":
-        # 走爱企查适配器多因子采集器：定向按公司补采，真实写入 T2 明细 / T1 / T6 并记录观测
-        # 注：爱企查适配器每家固定跑轻量接口组（子请求间隔 3s），不按单因子裁剪接口，一次性刷新该主体全部爱企查因子
-        return base + ["--entities", ent_csv, "--feishu",
+        # 走爱企查纯采集器定向补采：只落本地库与观测并产出交接包，不写飞书表（写表归写表子 Agent）
+        # 注：爱企查适配器每家固定跑轻量接口组，一次性刷新该主体全部爱企查因子
+        return base + ["--entities", ent_csv,
                        "--result-file", str(ROOT / "data" / "last_supplement_aiqicha.json")]
     if source in ("rmfygg", "pccz"):
         cmd = base + ["--source", source, "--entities", ent_csv]
@@ -168,9 +168,8 @@ def main() -> int:
                                 try:
                                     sm = json.loads(rf.read_text(encoding="utf-8"))
                                     val = str(sm.get("new_events") or 0)
-                                    note = (f"爱企查适配器补采完成：新入库事件 {sm.get('new_events')} 条、"
-                                            f"写 T2 新增 {sm.get('t2_created')} 条、T1 更新 {sm.get('t1_updated')} 家；"
-                                            "动态提示无案号，交叉核验确认后闭环")
+                                    note = (f"爱企查纯采集补采完成：新入库本地事件 {sm.get('new_events')} 条，"
+                                            "观测与交接包已落本地（未写飞书表），待写表子 Agent 入库及交叉核验确认")
                                 except Exception:
                                     pass
                         workflow.apply_check(

@@ -75,10 +75,10 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
     if slot == "session":
         return [("session", _py("check_sessions.py", *common))]
     if slot == "aiqicha":
-        # 走 aiqicha_adapter（保留 CDP Cookie/搜索兜底 + selfIntelData 风险动态），
-        # 只同步本轮新事件写 T2（防全局冲刷本地积压）+ T1 白名单策略 + T6 + 回写 coverage_raw 观测供核验队列使用
+        # 纯采集入口：调 aiqicha_adapter（含 CDP Cookie/搜索兜底 + selfIntelData 风险动态），
+        # 只落本地 SQLite/观测文件并导出交接包，飞书写表由写表子 Agent 负责
         return [
-            ("aiqicha-factors", _py("collect_aiqicha_factors.py", "--feishu", *common)),
+            ("aiqicha-collect", _py("collect_aiqicha_factors.py", *common)),
         ]
     if slot == "pccz":
         return [("pccz", _py("collect_official_details.py", "--source", "pccz", "--delay", "5", *common))]
@@ -106,8 +106,6 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
             ("supplement", _py("run_supplement.py", "--sources",
                                "tyc_detail,tyc_basic,aiqicha_detail,rmfygg,pccz", "--delay", "8", *common)),
             ("sync_t3", _py("sync_t3_to_t2.py", *common)),
-            # 24 个自动源因子统一对齐 T1（17/18 及 19/20/21/22/23/25/27 存量 max + pccz 26 增量累加）
-            ("sync_t1_auto", _py("sync_t1_auto.py", "--feishu", *common)),
             ("daily_card", _py("daily_card.py", *common)),
         ]
     if slot == "report":

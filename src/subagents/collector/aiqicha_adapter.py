@@ -240,8 +240,10 @@ class BrowserSearcher:
 
 
 def make_session(cfg_or_profile=None, cdp_url: str = ""):
-    """构建 requests 会话，Cookie 三级回退：配置 Cookie 字符串 -> CDP 9222 -> 本地 chrome profile。
+    """构建 requests 会话，Cookie 优先级：CDP 已登录 Chrome -> 本地 chrome profile -> 静态配置 Cookie 字符串。
 
+    实测说明：静态配置 Cookie 容易因爱企查风控 token 轮换而过期，导致 /s 搜索降级返回无关蜜罐结果；
+    因此优先使用浏览器实时新鲜 Cookie，静态配置 Cookie（aiqicha_cookie / AIQICHA_COOKIE）仅作无浏览器环境的兜底。
     兼容 make_session(profile_path) 与 make_session(cfg, cdp_url=...) 两种调用方式。
     """
     import requests
@@ -258,11 +260,6 @@ def make_session(cfg_or_profile=None, cdp_url: str = ""):
             cdp_url = os.environ.get("RISK_CDP_URL") or "http://127.0.0.1:9222"
 
     sess = requests.Session()
-    ck = resolve_cookie_str(cfg)
-    if ck:
-        sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/", "Cookie": ck})
-        return sess
-
     cookies: list[dict] = []
     if cdp_url:
         try:
@@ -274,14 +271,19 @@ def make_session(cfg_or_profile=None, cdp_url: str = ""):
             cookies = export_cookies(profile)
         except Exception:  # noqa: BLE001
             cookies = []
-    if not cookies:
-        return None
-    for c in cookies:
-        domain = c.get("domain", ".baidu.com")
-        if "baidu.com" in domain or "aiqicha" in domain:
-            sess.cookies.set(c["name"], c["value"], domain=".baidu.com")
-    sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/"})
-    return sess
+    if cookies:
+        for c in cookies:
+            domain = c.get("domain", ".baidu.com")
+            if "baidu.com" in domain or "aiqicha" in domain:
+                sess.cookies.set(c["name"], c["value"], domain=".baidu.com")
+        sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/"})
+        return sess
+
+    ck = resolve_cookie_str(cfg)
+    if ck:
+        sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/", "Cookie": ck})
+        return sess
+    return None
 
 
 # selfIntelData（/riskv2/riskBannerTotalajax）变更动态映射：补齐列表接口覆盖不到的硬缺口。

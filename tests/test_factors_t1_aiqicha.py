@@ -487,13 +487,14 @@ class TestAiqichaPureRequestsAndRiskIntel(unittest.TestCase):
     def test_resolve_cookie_priority_and_session(self):
         with mock.patch.dict("os.environ", {"AIQICHA_COOKIE": "BDUSS=env_ck"}, clear=False):
             self.assertEqual(aiqicha_adapter.resolve_cookie_str({"sources": {"aiqicha_cookie": "BDUSS=cfg"}}), "BDUSS=env_ck")
-        with mock.patch.dict("os.environ", {"AIQICHA_COOKIE": ""}, clear=False):
+        with mock.patch.dict("os.environ", {"AIQICHA_COOKIE": ""}, clear=False), \
+             mock.patch.object(aiqicha_adapter, "export_cookies_cdp", return_value=[]), \
+             mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[]):
             self.assertEqual(aiqicha_adapter.resolve_cookie_str({"sources": {"aiqicha_cookie": "BDUSS=cfg"}}), "BDUSS=cfg")
             sess = aiqicha_adapter.make_session({"sources": {"aiqicha_cookie": "BDUSS=cfg; PTOKEN=x"}})
             self.assertEqual(sess.headers["Cookie"], "BDUSS=cfg; PTOKEN=x")
-            # 未配置 Cookie 字符串时回退原 profile 导出方式
-            with mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[]):
-                with mock.patch.object(aiqicha_adapter, "export_cookies_cdp", return_value=[]), mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[]): self.assertIsNone(aiqicha_adapter.make_session({"sources": {}}))
+            # 全部来源均无 Cookie 时返回 None
+            self.assertIsNone(aiqicha_adapter.make_session({"sources": {}}))
             with mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[{"name": "BDUSS", "value": "prof_ck", "domain": ".baidu.com"}]):
                 sess2 = aiqicha_adapter.make_session(Path("some_profile"))
                 self.assertEqual(sess2.cookies.get("BDUSS", domain=".baidu.com"), "prof_ck")
