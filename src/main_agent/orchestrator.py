@@ -111,9 +111,13 @@ def run(
     sources: list[str] | None = None,
     cfg_path: str | None = None,
     limit_entities: int | None = None,
+    entity_names: list[str] | None = None,
 ) -> dict:
     cfg = load_config(cfg_path)
     entities = load_entities(cfg["watchlist_path"])
+    if entity_names:
+        wanted = {n.strip() for n in entity_names if n and n.strip()}
+        entities = [e for e in entities if e.get("name") in wanted]
     if limit_entities:
         entities = entities[:limit_entities]
     conn = dbm.connect(cfg["db_path"])

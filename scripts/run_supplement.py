@@ -31,7 +31,7 @@ from src.subagents.verifier import workflow  # noqa: E402
 AUTO_SCRIPTS = {
     "tyc_detail": "collect_tyc_details_all.py",
     "tyc_basic": "collect_tyc_basic.py",
-    "aiqicha_detail": "collect_aiqicha_details.py",
+    "aiqicha_detail": "collect_aiqicha_factors.py",
     "rmfygg": "collect_official_details.py",
     "pccz": "collect_official_details.py",
 }
@@ -74,7 +74,10 @@ def _cmd_for(source: str, entities: list[str], factors: list[str], delay: float)
     if source == "tyc_basic":
         return base + ["--refresh", "--entities", ent_csv]
     if source == "aiqicha_detail":
-        return base + ["--entities", ent_csv] + (["--factors", fac_csv] if fac_csv else [])
+        # 走爱企查适配器多因子采集器：定向按公司补采，真实写入 T2 明细 / T1 / T6 并记录观测
+        # 注：爱企查适配器每家固定跑轻量接口组（子请求间隔 3s），不按单因子裁剪接口，一次性刷新该主体全部爱企查因子
+        return base + ["--entities", ent_csv, "--feishu",
+                       "--result-file", str(ROOT / "data" / "last_supplement_aiqicha.json")]
     if source in ("rmfygg", "pccz"):
         cmd = base + ["--source", source, "--entities", ent_csv]
         if delay:
@@ -157,9 +160,22 @@ def main() -> int:
                     t = workflow.get_task(conn, tid)
                     if t and t["entity_name"] in ents and src in (t.get("trigger_sources") or []) \
                             and (t.get("status") == "pending"):
+                        note = f"定向补采已执行 {day}，待新事件/交叉源确认"
+                        val = ""
+                        if src == "aiqicha_detail":
+                            rf = ROOT / "data" / "last_supplement_aiqicha.json"
+                            if rf.exists():
+                                try:
+                                    sm = json.loads(rf.read_text(encoding="utf-8"))
+                                    val = str(sm.get("new_events") or 0)
+                                    note = (f"爱企查适配器补采完成：新入库事件 {sm.get('new_events')} 条、"
+                                            f"写 T2 新增 {sm.get('t2_created')} 条、T1 更新 {sm.get('t1_updated')} 家；"
+                                            "动态提示无案号，交叉核验确认后闭环")
+                                except Exception:
+                                    pass
                         workflow.apply_check(
                             conn, tid, src, "trigger", "no_data",
-                            note=f"定向补采已执行 {day}，待新事件/交叉源确认",
+                            value=val, note=note,
                         )
             else:
                 print(f"  [error] {src} 补采脚本退出码 {r.returncode}，不标记已尝试")

@@ -83,6 +83,10 @@ CREATE TABLE IF NOT EXISTS aqc_factor_items (
   updated_at TEXT,
   PRIMARY KEY(entity_name, factor_code, item_key)
 );
+CREATE TABLE IF NOT EXISTS aqc_intel_state (
+  entity_name TEXT PRIMARY KEY,
+  initialized_at TEXT
+);
 """
 
 # 列表型明细规格：(factor_code, label, endpoint)；11/24/28 属 STOCK_FACTOR_CODES 存量因子，
@@ -162,17 +166,95 @@ def export_cookies(profile: Path) -> list[dict]:
         pw.stop()
 
 
-def make_session(profile: Path):
+def resolve_cookie_str(cfg: dict | None = None) -> str:
+    """纯配置/环境变量读取 Cookie 字符串（纯 requests，不启动任何浏览器）。
+
+    优先级：环境变量 AIQICHA_COOKIE > cfg.sources.aiqicha_cookie > cfg.sources.aiqicha_cookie_file。
+    任意一台电脑只需填好 Cookie 字符串即可直接运行，无需本机 chrome profile 或 CDP。
+    """
+    import os
+
+    env_ck = os.environ.get("AIQICHA_COOKIE") or ""
+    if env_ck.strip():
+        return env_ck.strip()
+    src = (cfg or {}).get("sources") or {}
+    ck = src.get("aiqicha_cookie") or ""
+    if ck.strip():
+        return ck.strip()
+    fp = src.get("aiqicha_cookie_file") or ""
+    if fp:
+        p = Path(fp)
+        if not p.is_absolute():
+            p = Path(__file__).resolve().parents[3] / p
+        if p.exists():
+            return p.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def make_session(cfg_or_profile=None):
+    """构建 requests 会话（原爱企查采集方式不变）。
+
+    优先使用环境变量 AIQICHA_COOKIE / cfg.sources.aiqicha_cookie 配置的 Cookie 字符串（免开浏览器）；
+    未配置时回退为原方式：从本机 chrome profile（aiqicha_profile）导出已登录 Cookie。
+    兼容旧调用签名 make_session(profile_path)。
+    """
     import requests
+
+    if isinstance(cfg_or_profile, dict):
+        cfg = cfg_or_profile
+        profile = _profile_dir(cfg)
+    else:
+        cfg = {}
+        profile = Path(cfg_or_profile) if cfg_or_profile else _profile_dir({})
+
+    ck = resolve_cookie_str(cfg)
+    sess = requests.Session()
+    if ck:
+        sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/", "Cookie": ck})
+        return sess
 
     cookies = export_cookies(profile)
     if not cookies:
         return None
-    sess = requests.Session()
     for c in cookies:
         sess.cookies.set(c["name"], c["value"], domain=c.get("domain", ".baidu.com"))
     sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/"})
     return sess
+
+
+# selfIntelData（/riskv2/riskBannerTotalajax）变更动态映射：补齐列表接口覆盖不到的硬缺口。
+# 注意：06 法代/01 工商/18 开庭已有更精确的工商快照或免费明细接口，不在此重复产事件，防 T1 重复累加。
+def map_intel_factor(change_content: str) -> tuple[str, str] | None:
+    cc = change_content or ""
+    if "失信" in cc:
+        return "21", "失信被执行人"
+    if "限制消费令" in cc:
+        return "22", "限制高消费"
+    if "终本" in cc:
+        return "23", "终本案件"
+    if "破产" in cc:
+        if "申请" in cc and "受理" not in cc:
+            return "26", "破产申请"
+        return "27", "破产受理重整清算"
+    if "被执行人" in cc and "失信" not in cc:
+        return "20", "被执行人"
+    return None
+
+
+def fetch_risk_intel(sess, pid: str) -> list[dict]:
+    """纯 requests 拉取风险变更动态 selfIntelData（实测不受 limitForward 配额墙限制）。"""
+    r = sess.get(
+        f"{SITE}/riskv2/riskBannerTotalajax",
+        params={"pid": pid},
+        headers={"X-Requested-With": "XMLHttpRequest", "Referer": f"{SITE}/company_detail_{pid}"},
+        timeout=20,
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"riskBannerTotalajax HTTP {r.status_code}")
+    d = r.json()
+    data = d.get("data") or {}
+    out = data.get("selfIntelData")
+    return out if isinstance(out, list) else []
 
 
 def _pack_search_ent(ent: dict, logged_in) -> dict[str, Any]:
@@ -426,13 +508,16 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
         conn.commit()
 
     sub_interval = _sub_interval(cfg)
-    profile = _profile_dir(cfg)
     try:
-        sess = make_session(profile)
+        sess = make_session(cfg)
     except Exception as e:  # noqa: BLE001
-        return CollectResult("aiqicha", [], "failed", f"cookie 导出失败: {e}")
+        return CollectResult("aiqicha", [], "failed", f"session 初始化失败: {e}")
     if sess is None:
-        return CollectResult("aiqicha", [], "failed", "cookie 为空，需先人工扫码登录")
+        return CollectResult(
+            "aiqicha", [], "failed",
+            "爱企查 Cookie 为空：请先在 chrome-profiles/aiqicha 登录一次，"
+            "或在 config/runtime.json 的 sources.aiqicha_cookie / 环境变量 AIQICHA_COOKIE 配置 Cookie",
+        )
 
     day_ts = _ts(today)
     day = day_ts[:10]
@@ -667,6 +752,64 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                          stock_total=excluded.stock_total, updated_at=excluded.updated_at""",
                     (name, code, total, day_ts),
                 )
+
+        # ---- selfIntelData 风险变更动态：新增 20 被执行 / 22 限高 / 23 终本 / 27 破产(及26申请) ----
+        # 首扫只建基线（写 aqc_factor_items + aqc_intel_state），不产历史事件；后续只对新出现的 date+content 产事件。
+        # 稳定 source_id（不含运行日/序号），跨日重跑也由 SQLite 主键保证幂等。
+        try:
+            _nap()
+            intel_rows = fetch_risk_intel(sess, pid)
+            inited = conn.execute(
+                "SELECT 1 FROM aqc_intel_state WHERE entity_name=?", (name,)
+            ).fetchone() if conn is not None else None
+            known_intel: set[str] = set()
+            if conn is not None:
+                known_intel = {
+                    r[0] for r in conn.execute(
+                        "SELECT item_key FROM aqc_factor_items WHERE entity_name=? AND is_active=1 AND item_key LIKE 'intel|%'",
+                        (name,),
+                    ).fetchall()
+                }
+            to_store: list[tuple[str, str, str]] = []  # (factor_code, item_key, summary)
+            for row in intel_rows:
+                cd = str(row.get("changeDate") or day).strip()[:10]
+                cc = str(row.get("changeContent") or "").strip()
+                if not cc:
+                    continue
+                ik = f"intel|{cd}|{cc}"
+                if ik in known_intel:
+                    continue
+                known_intel.add(ik)
+                mapped = map_intel_factor(cc)
+                if not mapped:
+                    continue
+                fcode, flabel = mapped
+                to_store.append((fcode, ik, cc))
+                if inited is None:
+                    continue  # 首扫只落基线，不产历史事件
+                sid = "aqc_intel_" + hashlib.sha1(f"{name}|{ik}".encode("utf-8")).hexdigest()[:20]
+                items.append(RawItem(
+                    source="aiqicha", source_id=sid,
+                    title=f"{flabel}新增动态：{cc}（{cd}）｜{name}",
+                    occur_date=cd, url=f"{SITE}/company_detail_{pid}",
+                    raw_text=f"{name} 爱企查风险动态：{cd} {cc}（提示类明细，案号/金额需进企业详情页核对）",
+                    extra={"announcement_type": flabel, "change_type": "risk_intel",
+                           "factor_code": fcode, "sub_type": flabel,
+                           "caliber_note": "爱企查风险动态提示(selfIntelData)，仅含变更类型与日期，无官方案号/金额"},
+                ))
+            if conn is not None:
+                for fcode, ik, summary in to_store:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO aqc_factor_items(entity_name, factor_code, item_key, summary, is_active, updated_at)
+                           VALUES(?,?,?,?,1,?)""",
+                        (name, fcode, ik, summary, day_ts),
+                    )
+                conn.execute(
+                    "INSERT OR IGNORE INTO aqc_intel_state(entity_name, initialized_at) VALUES(?,?)",
+                    (name, day_ts),
+                )
+        except Exception as e:  # noqa: BLE001
+            ent_sub_errs.append(f"selfIntelData异常:{str(e)[:40]}")
 
         # ---- 32 对外投资存量计数 ----
         inv_d = basic.get("investRecordData")

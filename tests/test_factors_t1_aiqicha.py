@@ -68,6 +68,7 @@ def _run_aqc(conn, cfg, search_info, basic, suspect, compdata, today):
          mock.patch.object(aiqicha_adapter, "search_company", return_value=search_info), \
          mock.patch.object(aiqicha_adapter, "fetch_basic_all", side_effect=lambda s, p: basic), \
          mock.patch.object(aiqicha_adapter, "fetch_suspect_holder", return_value=suspect), \
+         mock.patch.object(aiqicha_adapter, "fetch_risk_intel", return_value=[]), \
          mock.patch.object(aiqicha_adapter, "_fetch_compdata", side_effect=compdata):
         return aiqicha_adapter.collect(cfg, [dict(ENT)], pace, conn=conn, today=today)
 
@@ -480,3 +481,63 @@ class TestSearchDuplicateNames(unittest.TestCase):
         got = aiqicha_adapter.search_company(sess, "陕西大江置业有限公司", expected_cc="91610112MAKLRY280U")
         self.assertEqual(got["pid"], "p_right")
         self.assertEqual(got["open_status"], "开业")
+
+
+class TestAiqichaPureRequestsAndRiskIntel(unittest.TestCase):
+    def test_resolve_cookie_priority_and_session(self):
+        with mock.patch.dict("os.environ", {"AIQICHA_COOKIE": "BDUSS=env_ck"}, clear=False):
+            self.assertEqual(aiqicha_adapter.resolve_cookie_str({"sources": {"aiqicha_cookie": "BDUSS=cfg"}}), "BDUSS=env_ck")
+        with mock.patch.dict("os.environ", {"AIQICHA_COOKIE": ""}, clear=False):
+            self.assertEqual(aiqicha_adapter.resolve_cookie_str({"sources": {"aiqicha_cookie": "BDUSS=cfg"}}), "BDUSS=cfg")
+            sess = aiqicha_adapter.make_session({"sources": {"aiqicha_cookie": "BDUSS=cfg; PTOKEN=x"}})
+            self.assertEqual(sess.headers["Cookie"], "BDUSS=cfg; PTOKEN=x")
+            # 未配置 Cookie 字符串时回退原 profile 导出方式
+            with mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[]):
+                self.assertIsNone(aiqicha_adapter.make_session({"sources": {}}))
+            with mock.patch.object(aiqicha_adapter, "export_cookies", return_value=[{"name": "BDUSS", "value": "prof_ck", "domain": ".baidu.com"}]):
+                sess2 = aiqicha_adapter.make_session(Path("some_profile"))
+                self.assertEqual(sess2.cookies.get("BDUSS", domain=".baidu.com"), "prof_ck")
+
+    def test_intel_baseline_then_increment_and_dedup(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(dbm.SCHEMA)
+        dbm.upsert_entity(conn, ENT)
+        day1, day2 = "2026-12-28", "2026-12-29"
+        base_intel = [
+            {"changeDate": "2026-12-03", "changeContent": "新增 被执行人"},
+            {"changeDate": "2026-12-20", "changeContent": "新增 限制消费令 变更"},
+        ]
+        obj = TestAiqichaBizDiffAndHoneyPot()
+        search_info = obj._search()
+        with mock.patch.object(aiqicha_adapter, "make_session", return_value=object()), \
+             mock.patch.object(aiqicha_adapter, "search_company", return_value=search_info), \
+             mock.patch.object(aiqicha_adapter, "fetch_basic_all", side_effect=lambda s, p: _basic()), \
+             mock.patch.object(aiqicha_adapter, "fetch_suspect_holder", return_value=""), \
+             mock.patch.object(aiqicha_adapter, "fetch_risk_intel", return_value=base_intel), \
+             mock.patch.object(aiqicha_adapter, "_fetch_compdata", side_effect=lambda s, p, pid, params=None, need_sign=True: {"status": 0, "data": {"total": 0, "list": []}}):
+            cfg = {"sources": {"aiqicha_profile": "unused"}, "pace": {"aiqicha_sub_interval_sec": 0}}
+            pace = PaceState(interval_sec=0, daily_limit=100)
+            r1 = aiqicha_adapter.collect(cfg, [dict(ENT)], pace, conn=conn, today=day1)
+            self.assertEqual(r1.status, "ok", r1.error)
+            self.assertEqual(len(r1.items), 0, "首扫 selfIntelData 只建基线不产事件")
+
+            day2_intel = base_intel + [
+                {"changeDate": "2026-12-28", "changeContent": "新增 限制消费令 变更"},
+                {"changeDate": "2026-12-28", "changeContent": "新增 终本案件 变更"},
+                {"changeDate": "2026-12-28", "changeContent": "新增 破产重整 变更"},
+                {"changeDate": "2026-12-28", "changeContent": "新增 法定代表人 变更"},
+            ]
+            with mock.patch.object(aiqicha_adapter, "fetch_risk_intel", return_value=day2_intel):
+                r2 = aiqicha_adapter.collect(cfg, [dict(ENT)], pace, conn=conn, today=day2)
+            codes = sorted(ev.extra["factor_code"] for ev in r2.items if ev.extra.get("change_type") == "risk_intel")
+            self.assertEqual(codes, ["22", "23", "27"], "只产 22/23/27 新动态，忽略已有的 20 基线与重叠的 06 法代")
+            ev = next(e for e in r2.items if e.extra.get("factor_code") == "22")
+            bev = build_event(ev, dict(ENT))
+            self.assertEqual(bev["subcategory"], "22 限制高消费")
+            self.assertEqual(bev["level"], "P0")
+
+            with mock.patch.object(aiqicha_adapter, "fetch_risk_intel", return_value=day2_intel):
+                r3 = aiqicha_adapter.collect(cfg, [dict(ENT)], pace, conn=conn, today=day2)
+            self.assertEqual(len(r3.items), 0, "同日重跑幂等，不重复产风险动态事件")

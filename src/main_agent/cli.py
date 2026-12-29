@@ -19,11 +19,13 @@ from src.subagents.verifier import routing as verifier_routing, workflow as veri
 
 def cmd_run(args) -> int:
     sources = [s.strip() for s in args.sources.split(",") if s.strip()] if args.sources else None
+    entity_names = [s.strip() for s in getattr(args, "entities", "").split(",") if s.strip()] or None
     r = orchestrator.run(
         mode=args.mode,
         sources=sources,
         cfg_path=args.config,
         limit_entities=args.limit_entities or None,
+        entity_names=entity_names,
     )
     print(f"run_id={r['run_id']} mode={r['mode']} entities={r['entities']} new={r['total_new']}")
     for name, s in r["stats"].items():
@@ -211,6 +213,7 @@ def main() -> int:
     r.add_argument("--sources", default="")
     r.add_argument("--show", type=int, default=10)
     r.add_argument("--limit-entities", type=int, default=0, help="只跑前 N 家主体，便于联调")
+    r.add_argument("--entities", default="", help="只跑指定主体（逗号分隔企业全称），供定向补采使用")
     r.add_argument("--feishu", action="store_true", help="同步事件到飞书台账并写 T6")
     r.add_argument("--table", default="t2", choices=["t2", "t3"],
                    help="事件同步目标表：t2 异常总表(默认) / t3 每日新增")
