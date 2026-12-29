@@ -50,6 +50,7 @@ def cmd_run(args) -> int:
                     t1 = t1_mod.sync_t1(
                         conn, cfg, mode=args.t1_mode, stock_policy=args.t1_stock_policy,
                         sources=ok_sources, dry_run=False,
+                        baseline_cutoff=r["started_at"],
                     )
                     print(f"feishu sync -> t1: updated={t1.get('updated')} planned={t1.get('planned')} mode={t1.get('mode')}")
                 except feishu.LarkError as e:

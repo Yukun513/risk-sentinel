@@ -247,7 +247,7 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             conn = self._setup_db(Path(td))
             recs = self._t1_records()
-            updates, applied, details = T1.plan_t1_updates(
+            updates, applied, details, _ = T1.plan_t1_updates(
                 conn, recs, mode="accumulate", stock_policy="max",
                 sources=["pccz", "rmfygg", "aiqicha"], seed_existing=True,
             )
@@ -299,7 +299,7 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
     def test_local_count_only_overwrites_covered_sources(self):
         with tempfile.TemporaryDirectory() as td:
             conn = self._setup_db(Path(td))
-            updates, _, _ = T1.plan_t1_updates(
+            updates, _, _, _ = T1.plan_t1_updates(
                 conn, self._t1_records(), mode="local_count", sources=["pccz"],
             )
             upd = updates["rec1"]
@@ -329,10 +329,60 @@ class TestT1SyncPlanAndIdempotency(unittest.TestCase):
             dbm.insert_event(conn, ev_new)
             conn.commit()
             # rmfygg 不在 r1 sources 内，这里 standalone sources=None 可累计；只测新 norm_key 不在 applied
-            updates, applied, _ = T1.plan_t1_updates(conn, recs, mode="accumulate", sources=["rmfygg"])
+            updates, applied, _, _ = T1.plan_t1_updates(conn, recs, mode="accumulate", sources=["rmfygg"])
             changed = {k: v for k, v in updates["rec1"].items() if k[:2].isdigit()}
             self.assertEqual(changed.get("18 开庭公告"), 1)  # 只在原 0 基础上 +1，且基线后新事件被计入
             conn.close()
+
+
+    def test_baseline_cutoff_does_not_swallow_new_run_events(self):
+        """run --feishu 首次同步：cutoff 前的历史事件入基线不累加，cutoff 后的新事件正常累加且不被误标 applied。"""
+        with tempfile.TemporaryDirectory() as td:
+            conn = self._setup_db(Path(td))  # 已有 2 条 pccz 事件
+            conn.execute("UPDATE events SET created_at='2026-12-28 10:00:00'")
+            conn.commit()
+            ev_new = build_event(RawItem(source="pccz", source_id="p_new_after_cutoff",
+                                         title=f"{ENT['name']}破产受理公告",
+                                         extra={"announcement_type": "破产公告"}), ENT)
+            dbm.insert_event(conn, ev_new)
+            conn.execute(
+                "UPDATE events SET created_at='2026-12-29 10:05:00' WHERE norm_key=?",
+                (ev_new["norm_key"],),
+            )
+            conn.commit()
+            recs = [{"record_id": "rec1", "fields": {
+                "企业名称": ENT["name"], "统一社会信用代码": ENT["credit_code"],
+                "27 破产受理重整清算": 5, "异常因子数": 1, "异常总条数": 5,
+            }}]
+            cfg = {"raw_dir": str(Path(td) / "raw"),
+                   "feishu": {"base_token": "b", "tables": {"t1": "tbl1"}}}
+            with mock.patch.object(T1, "_batch_update_t1") as m_upd:
+                r1 = T1.sync_t1(conn, cfg, sources=["pccz"], records=recs,
+                                baseline_cutoff="2026-12-29 10:00:00")
+            self.assertEqual(r1["updated"], 1)
+            sent = m_upd.call_args[0][1]["rec1"]
+            self.assertEqual(sent["27 破产受理重整清算"], 6)  # 5 + 1（只加 cutoff 后那 1 条）
+            # cutoff 后的新事件不得因基线种子写入被误登记为已处理之外的重复，而是正常 applied 且重跑幂等
+            applied_nks = {r[0] for r in conn.execute(
+                "SELECT norm_key FROM t1_applied WHERE norm_key != ?", (T1.SEED_SENTINEL,)
+            ).fetchall()}
+            self.assertIn(ev_new["norm_key"], applied_nks)
+            self.assertEqual(len(applied_nks), 3)  # 1 新事件已应用 + 2 条基线历史种子
+            with mock.patch.object(T1, "_batch_update_t1") as m_upd2:
+                r2 = T1.sync_t1(conn, cfg, sources=["pccz"],
+                                records=[{"record_id": "rec1", "fields": {
+                                    **recs[0]["fields"], **sent}}])
+            self.assertEqual(r2["planned"], 0)
+            self.assertEqual(m_upd2.call_count, 0)
+            conn.close()
+
+    def test_t2_row_canonicalizes_legacy_short_subcategory(self):
+        from src.subagents.notifier import feishu as fs_mod
+        ev = {"entity_name": ENT["name"], "category": "司法执行", "subcategory": "开庭公告",
+              "level": "P2", "title": "开庭公告", "source": "rmfygg", "detail": {}}
+        rec = fs_mod.event_to_t2(ev, ENT)
+        self.assertEqual(rec["事件二级"], "18 开庭公告")
+        self.assertEqual(rec["事件一级"], "司法执行")
 
 
 class TestCliT1Wiring(unittest.TestCase):

@@ -25,6 +25,15 @@ from src.subagents.normalizer.events import (
     SOURCE_TIER,
     T3_LEVEL_FALLBACK,
 )
+from src.subagents.normalizer.factors import parse_factor
+
+
+def _canonical_factor_labels(ev: dict) -> tuple[str, str]:
+    """兼容存量旧二级短名：能映射到 35 因子的一律输出标准列名与一级分类。"""
+    f = parse_factor(ev.get("subcategory") or "")
+    if f is not None:
+        return f.category, f.name
+    return ev.get("category") or "", ev.get("subcategory") or ""
 
 # ---- 现网字段白名单（2026-12-28 +field-list 实测）----
 T2_FIELDS = {
@@ -202,6 +211,7 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
     ent = ent or {}
     impact, action = _advice(ev)
     extra = (ev.get("detail") or {}).get("extra") or {}
+    cat, sub = _canonical_factor_labels(ev)
     rec = {
         "企业名称": ev["entity_name"],
         "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
@@ -209,8 +219,8 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
         "与我方关系": ent.get("relation") or "",
         "当前存续状态": ent.get("open_status") or "",
         "事件日期": _dt(ev.get("occur_date") or ""),
-        "事件一级": ev["category"],
-        "事件二级": ev["subcategory"],
+        "事件一级": cat,
+        "事件二级": sub,
         "事件摘要": ev.get("title") or ev["subcategory"],
         "变动前": str(extra.get("before") or ""),
         "变动后": str(extra.get("after") or ""),
@@ -234,12 +244,13 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
     ent = ent or {}
     impact, action = _advice(ev)
     extra = (ev.get("detail") or {}).get("extra") or {}
+    cat, sub = _canonical_factor_labels(ev)
     rec = {
         "日期": _dt(now_iso()),
         "企业名称": ev["entity_name"],
         "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
-        "事件一级": _t3_category(ev["category"]),
-        "事件二级": ev["subcategory"],
+        "事件一级": _t3_category(cat),
+        "事件二级": sub,
         "事件摘要": ev.get("title") or ev["subcategory"],
         "变动前": str(extra.get("before") or ""),
         "变动后": str(extra.get("after") or ""),

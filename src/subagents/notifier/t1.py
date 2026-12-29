@@ -137,15 +137,20 @@ def plan_t1_updates(
     sources: list[str] | None = None,
     local_entities: list[dict] | None = None,
     seed_existing: bool = False,
-) -> tuple[dict[str, dict], dict[str, list[tuple]], list[dict]]:
-    """纯计算生成 T1 更新计划。返回 (updates_by_rid, applied_events_by_rid, details)。"""
+    baseline_cutoff: str | None = None,
+) -> tuple[dict[str, dict], dict[str, list[tuple]], list[dict], set[str]]:
+    """纯计算生成 T1 更新计划。
+
+    返回 (updates_by_rid, applied_events_by_rid, details, baseline_keys)。
+    baseline_keys 为首次同步需标记为「基线前已存在」的历史事件 norm_key（不含本轮 cutoff 后新入库事件）。
+    """
     # 本地实体（credit_code → 名称 映射用于改名后关联）
     if local_entities is None:
         local_entities = [dict(r) for r in conn.execute("SELECT name, credit_code FROM entities").fetchall()]
     cc_to_name = {(e.get("credit_code") or "").strip(): e["name"] for e in local_entities if e.get("credit_code")}
 
     # 本地事件（按来源过滤）
-    sql = "SELECT norm_key, entity_name, credit_code, subcategory, level, source FROM events"
+    sql = "SELECT norm_key, entity_name, credit_code, subcategory, level, source, created_at FROM events"
     ev_rows = [dict(r) for r in conn.execute(sql).fetchall()]
     if sources is not None:
         src_set = set(sources)
@@ -155,12 +160,18 @@ def plan_t1_updates(
         r[0] for r in conn.execute("SELECT norm_key FROM t1_applied").fetchall()
         if r[0] != SEED_SENTINEL
     }
-    # 首次 T1 同步且未显式 seed_existing：把本地存量历史事件视为“基线前已存在”，不重复加到 T1 天眼查基数上
+    # 首次 T1 同步且未显式 seed_existing：把基线截止前已存在的本地历史事件视为“基线前已存在”，
+    # 不重复加到 T1 天眼查基数上；baseline_cutoff 之后新入库的事件仍正常累加。
     already_seeded = conn.execute(
         "SELECT 1 FROM t1_applied WHERE norm_key=?", (SEED_SENTINEL,)
     ).fetchone() is not None
+    baseline_keys: set[str] = set()
     if not seed_existing and not already_seeded:
-        applied_keys |= {r["norm_key"] for r in ev_rows}
+        baseline_keys = {
+            r["norm_key"] for r in ev_rows
+            if baseline_cutoff is None or (r.get("created_at") or "") < baseline_cutoff
+        }
+        applied_keys |= baseline_keys
 
     # 本实体全部可识别事件（按 entity_name 或 credit_code 索引）
     events_by_name: dict[str, list[dict]] = {}
@@ -199,10 +210,12 @@ def plan_t1_updates(
         new_vals = dict(cur_vals)
         ent_events = events_by_name.get(ent_name, []) or events_by_name.get(t1_name, [])
 
-        # 本轮新计入的累加事件（非存量因子、且未在 t1_applied 中）
+        # 本轮新计入的累加事件（非存量因子、属于本轮覆盖因子、且未在 t1_applied 中）
         pending_acc = [
             r for r in ent_events
-            if r["_factor_code"] not in STOCK_FACTOR_CODES and r["norm_key"] not in applied_keys
+            if r["_factor_code"] not in STOCK_FACTOR_CODES
+            and r["norm_key"] not in applied_keys
+            and (sources is None or r["_factor_code"] in covered_codes)
         ]
 
         if mode == "accumulate":
@@ -277,7 +290,6 @@ def plan_t1_updates(
             applied_by_rid[rid] = [
                 (r["norm_key"], ent_name, r["_factor_code"], r.get("level") or "")
                 for r in pending_acc
-                if r["_factor_code"] in changed_factors or mode == "local_count"
             ] if mode == "accumulate" else []
             details.append({
                 "record_id": rid,
@@ -291,7 +303,21 @@ def plan_t1_updates(
                 "summary_changes": {k: upd[k] for k in upd if not k[:2].isdigit()},
             })
 
-    return updates, applied_by_rid, details
+    return updates, applied_by_rid, details, baseline_keys
+
+
+def _write_seed_sentinel(conn, baseline_keys: set[str]) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO t1_applied(norm_key, entity_name, factor_code, level, applied_at) VALUES(?,?,?,?,?)",
+        (SEED_SENTINEL, "", "", "", now_iso()),
+    )
+    # 只登记基线前已存在的历史事件，绝不可把 cutoff 后新入库事件一并标为已处理
+    for nk in baseline_keys:
+        conn.execute(
+            "INSERT OR IGNORE INTO t1_applied(norm_key, entity_name, factor_code, level, applied_at) VALUES(?,?,?,?,?)",
+            (nk, "", "", "", now_iso()),
+        )
+    conn.commit()
 
 
 def sync_t1(
@@ -303,8 +329,13 @@ def sync_t1(
     dry_run: bool = False,
     records: list[dict] | None = None,
     seed_existing: bool = False,
+    baseline_cutoff: str | None = None,
 ) -> dict:
-    """读取飞书 T1，计算并（非 dry_run 时）批量更新 35 因子列与汇总列。"""
+    """读取飞书 T1，计算并（非 dry_run 时）批量更新 35 因子列与汇总列。
+
+    baseline_cutoff：首次同步时仅把该时间（如本轮采集 started_at）之前入库的本地事件视为基线历史，
+    之后新入库的事件仍正常累加进 T1。单独调用 sync-t1 不传则视为全部为基线历史。
+    """
     fs = cfg["feishu"]
     if not (fs.get("tables") or {}).get("t1"):
         raise feishu.LarkError("未配置 tables.t1")
@@ -312,24 +343,14 @@ def sync_t1(
     stock_policy = stock_policy or fs.get("t1_stock_policy", "max")
 
     recs = records if records is not None else fetch_t1_records(cfg)
-    updates, applied_by_rid, details = plan_t1_updates(
+    updates, applied_by_rid, details, baseline_keys = plan_t1_updates(
         conn, recs, mode=mode, stock_policy=stock_policy, sources=sources,
-        seed_existing=seed_existing,
+        seed_existing=seed_existing, baseline_cutoff=baseline_cutoff,
     )
     if dry_run or not updates:
         # 首次真实同步即使没有字段变化，也记录基线哨兵（下次起只累加新入库事件）
         if not dry_run and mode == "accumulate" and not seed_existing:
-            conn.execute(
-                "INSERT OR IGNORE INTO t1_applied(norm_key, entity_name, factor_code, level, applied_at) VALUES(?,?,?,?,?)",
-                (SEED_SENTINEL, "", "", "", now_iso()),
-            )
-            # 同时把基线前未计入的历史事件直接登记为已处理，避免将来补算
-            for r in conn.execute("SELECT norm_key FROM events").fetchall():
-                conn.execute(
-                    "INSERT OR IGNORE INTO t1_applied(norm_key, entity_name, factor_code, level, applied_at) VALUES(?,?,?,?,?)",
-                    (r[0], "", "", "", now_iso()),
-                )
-            conn.commit()
+            _write_seed_sentinel(conn, baseline_keys)
         return {
             "ok": True, "table": "t1", "mode": mode, "dry_run": dry_run,
             "planned": len(updates), "updated": 0, "details": details,
@@ -351,16 +372,7 @@ def sync_t1(
         updated += len(chunk)
 
     if mode == "accumulate" and not seed_existing:
-        conn.execute(
-            "INSERT OR IGNORE INTO t1_applied(norm_key, entity_name, factor_code, level, applied_at) VALUES(?,?,?,?,?)",
-            (SEED_SENTINEL, "", "", "", now_iso()),
-        )
-        for r in conn.execute("SELECT norm_key FROM events").fetchall():
-            conn.execute(
-                "INSERT OR IGNORE INTO t1_applied(norm_key, entity_name, factor_code, level, applied_at) VALUES(?,?,?,?,?)",
-                (r[0], "", "", "", now_iso()),
-            )
-        conn.commit()
+        _write_seed_sentinel(conn, baseline_keys)
 
     return {
         "ok": True, "table": "t1", "mode": mode, "dry_run": False,
