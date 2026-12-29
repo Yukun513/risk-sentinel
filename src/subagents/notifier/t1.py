@@ -264,8 +264,12 @@ def plan_t1_updates(
                 if p0 in ("aiqicha", "aiqicha_detail"):
                     return src == "aiqicha"
                 if p0 == "pccz":
-                    # 仅累加发生日期为当日的 pccz 新案，防历史召回新入库后倒灌进 T1 天眼查破产基数
-                    return src == "pccz" and str(r.get("occur_date") or "")[:10] >= _today_str()
+                    # 只累加本轮新入库的 pccz 事件（按 created_at 基线判断）；历史召回事件由 t1_applied 防倒灌
+                    if src != "pccz":
+                        return False
+                    if baseline_cutoff and str(r.get("created_at") or "") < baseline_cutoff:
+                        return False
+                    return True
                 return False
 
             # pccz 事件流主源因子的允许累加集合不受 DEFAULT_ACCUMULATE_CODES(01–10) 限制

@@ -90,6 +90,22 @@ class TestConfidenceAndFields(unittest.TestCase):
         self.assertEqual(t3["原告/申请人"], "某银行")
         self.assertIn("置信度", t3)
 
+    def test_multi_event_t3_keeps_p0_fields(self):
+        ev1 = registrar_agent.enrich_event(self._ev(extra={"announcement_type": "执行文书", "group": "litigation",
+                                                           "plaintiff": "某银行", "defendant": ENT["name"],
+                                                           "execution_target": "100 万元"}), ENT, {})
+        ev2 = registrar_agent.enrich_event(build_event(RawItem(
+            source="rmfygg", source_id="x2", title="裁判文书｜朗基地产集团有限公司｜（2026）川01民初2号",
+            occur_date="2026-12-29", case_no="（2026）川01民初2号", court="另一法院",
+            extra={"announcement_type": "裁判文书", "group": "litigation", "plaintiff": "某公司"},
+        ), ENT), ENT, {})
+        rows = feishu.build_merged_t3_rows([ev1, ev2], {ENT["name"]: ENT}, "2026-12-29")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["原告/申请人"], "某银行、某公司")
+        self.assertEqual(rows[0]["执行标的"], "100 万元")
+        self.assertEqual(rows[0]["法院/机关"], "某法院、另一法院")
+        self.assertIn("置信度", rows[0])
+
     def test_daily_t3_rows_carry_fields(self):
         ev = registrar_agent.enrich_event(self._ev(extra={"announcement_type": "执行文书", "group": "litigation",
                                                           "plaintiff": "某银行", "defendant": ENT["name"],

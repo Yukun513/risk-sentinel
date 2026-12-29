@@ -107,7 +107,7 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
         # 去掉 sync_t3_to_t2（T2 已由 registrar 写明细，避免再把公司级汇总行转回 T2 造成汇总/明细混杂）。
         return [
             ("daily_diff", _py("daily_diff.py", "--no-t3", *common)),
-            ("verify_daily", _py("verify_daily.py", "--sources", "tyc", *common)),
+            ("verify_daily", _py("verify_daily.py", "--sources", "tyc,aiqicha_detail", *common)),
             ("supplement", _py("run_supplement.py", "--sources",
                                "tyc_detail,tyc_basic,aiqicha_detail,rmfygg,pccz", "--delay", "8", *common)),
             ("t1_primary", _py("sync_t1_auto.py", *common)),

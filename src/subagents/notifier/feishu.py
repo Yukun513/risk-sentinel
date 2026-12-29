@@ -411,12 +411,23 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
             v = r.get(k)
             return v[0] if isinstance(v, list) and v else str(v or "")
 
+        def _merged(k: str, sep: str = "、") -> str:
+            vals = list(dict.fromkeys(_t(r, k) for r in recs if _t(r, k)))
+            return sep.join(vals)[:400]
+
         cats = [_t(r, "事件一级") or "其他" for r in recs]
         sevs = sorted((_t(r, "严重度") or "P2" for r in recs), key=lambda x: order.get(x, 9))
         summaries = [str(r.get("事件摘要") or "") for r in recs if r.get("事件摘要")]
         impacts = list(dict.fromkeys(_t(r, "对我方影响") for r in recs if _t(r, "对我方影响")))
         actions = list(dict.fromkeys(_t(r, "建议动作") for r in recs if _t(r, "建议动作")))
         cc = next((str(r.get("统一社会信用代码") or "") for r in recs if r.get("统一社会信用代码")), "")
+        confs = []
+        for r in recs:
+            try:
+                if r.get("置信度") not in (None, ""):
+                    confs.append(int(float(r.get("置信度"))))
+            except (TypeError, ValueError):
+                pass
         rows.append(_clean({
             "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
             "企业名称": name, "统一社会信用代码": cc,
@@ -425,6 +436,11 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
             "事件二级": f"当日多项新增（{len(recs)}项）",
             "事件摘要": "；".join(f"{i + 1}) {s}" for i, s in enumerate(summaries))[:900],
             "严重度": sevs[0] if sevs else "P2",
+            "法院/机关": _merged("法院/机关"),
+            "原告/申请人": _merged("原告/申请人"),
+            "被告/被申请人": _merged("被告/被申请人"),
+            "执行标的": _merged("执行标的"),
+            "置信度": max(confs) if confs else "",
             "对我方影响": "；".join(impacts)[:400], "建议动作": "；".join(actions)[:400],
             "处置状态": "待确认", "备注": f"registrar 统一合并：当日新增 {len(recs)} 项（公司级汇总）",
         }, T3_FIELDS))
