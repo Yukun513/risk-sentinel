@@ -14,8 +14,17 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T2 = "tblbaSUefWWasPmB"
+import sys
+
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+from common_cfg import require_base_token, require_table, settings
+
+_S = settings()
+BASE = require_base_token(_S)
+T2 = require_table(_S, "t2")
+IDENTITY = _S["identity"]
+CDP_URL = _S["cdp_url"]
 COVERED = {"开庭公告", "限制高消费", "终本案件", "被执行人", "立案信息", "询价评估", "欠税公告",
            "股权冻结", "股权出质", "严重违法失信", "失信被执行人", "破产案件", "经营异常"}
 
@@ -118,7 +127,7 @@ def main():
     raw = json.loads((ROOT / "data/coverage_raw.json").read_text(encoding="utf-8"))
     ents = json.loads((ROOT / "data/entities.json").read_text(encoding="utf-8"))
     pw = sync_playwright().start()
-    b = pw.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    b = pw.chromium.connect_over_cdp(CDP_URL)
     ctx = b.contexts[0]
     page = ctx.new_page()
     n = 0
@@ -154,7 +163,7 @@ def main():
         details = parse_tables(tables, name, code, status)
         # delete existing summary rows for covered types
         flt = json.dumps({"logic": "and", "conditions": [["企业名称", "==", name]]}, ensure_ascii=False)
-        r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", "user", "--filter-json", flt, "--limit", "200", "--format", "json")
+        r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--filter-json", flt, "--limit", "200", "--format", "json")
         data = r["data"]; f = data["fields"]; idx = {k: i for i, k in enumerate(f)}
         del_ids = []
         for rid, row in zip(data["record_id_list"], data["data"]):
@@ -162,12 +171,12 @@ def main():
             if typ in COVERED:
                 del_ids.append(rid)
         if details and del_ids:
-            lark("base", "+record-delete", "--base-token", BASE, "--table-id", T2, "--as", "user", "--json", json.dumps({"record_id_list": del_ids}), "--yes")
+            lark("base", "+record-delete", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--json", json.dumps({"record_id_list": del_ids}), "--yes")
         if details:
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fp:
                 json.dump({"create_records": details}, fp, ensure_ascii=False); tmp = fp.name
             try:
-                res = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T2, "--as", "user", "--json", f"@{tmp}")
+                res = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--json", f"@{tmp}")
                 print(name, "details", len(res["data"]["record_id_list"]), "deleted", len(del_ids), flush=True)
             finally:
                 Path(tmp).unlink(missing_ok=True)

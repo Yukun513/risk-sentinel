@@ -13,7 +13,12 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "data" / "coverage_raw.json"
+RAW = None
+
+import sys
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+from common_cfg import settings
 
 
 ROLE = {"受益所有人", "实际控制人", "控股股东", "法定代表人", "大股东", "最终受益人", "疑似实际控制人"}
@@ -56,10 +61,14 @@ def parse_basic(text: str) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true")
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--cdp", default=None)
     args = ap.parse_args()
-    raw = json.loads(RAW.read_text(encoding="utf-8"))
+    st = settings(args.config)
+    raw_path = st["raw_path"]
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
     pw = sync_playwright().start()
-    b = pw.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    b = pw.chromium.connect_over_cdp(args.cdp or st["cdp_url"])
     ctx = b.contexts[0]
     page = ctx.new_page()
     n = 0
@@ -108,7 +117,7 @@ def main():
             n += 1
         except Exception as e:  # noqa: BLE001
             rec["tyc_basic"] = {"error": str(e)[:150]}
-        RAW.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        raw_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[{n}] {name} done", flush=True)
         time.sleep(random.uniform(7, 11))
     page.close()

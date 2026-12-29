@@ -107,7 +107,7 @@ def make_dashboard(events: list[dict], t1: list[dict], start: str, end: str, out
 
     fig.text(0.04, 0.955, "本周风险一图看懂", fontsize=18, color=TEXT, fontweight="bold")
     fig.text(0.04, 0.925, f"统计周期 {start} ~ {end} · 数据截至 {generated_at} · 来源：T1/T2 台账", fontsize=9.5, color=TEXT2)
-    fig.text(0.04, 0.025, "注：事件按公司+案号去重；P1/P2 为台账严重度；风险等级为 T1 当前最高风险快照。", fontsize=8.5, color=TEXT2)
+    fig.text(0.04, 0.025, "注：事件按公司+案号去重；P1/P2 为台账严重度；风险等级为 T1 当前最高风险快照。来源为法院公告网(rmfygg)的执行/裁判类记录属公告近似口径，非官方全量明细。", fontsize=8.5, color=TEXT2)
     fig.savefig(out_path, dpi=170, facecolor=SURFACE)
     plt.close(fig)
 

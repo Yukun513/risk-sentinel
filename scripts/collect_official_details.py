@@ -14,8 +14,17 @@ import requests
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = __import__("os").environ.get("RISK_BASE_TOKEN") or json.load(open("config/feishu_base.json", encoding="utf-8"))["base_token"]
-T2 = "tblbaSUefWWasPmB"
+import sys
+
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+from common_cfg import require_base_token, require_table, settings
+
+_S = settings()
+BASE = require_base_token(_S)
+T2 = require_table(_S, "t2")
+IDENTITY = _S["identity"]
+CDP_URL = _S["cdp_url"]
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
 
 
@@ -95,7 +104,7 @@ def rmfygg_search(sess, name):
 
 def aiqicha_lists():
     pw = sync_playwright().start()
-    b = pw.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    b = pw.chromium.connect_over_cdp(CDP_URL)
     cs = b.contexts[0].cookies()
     b.close(); pw.stop()
     s = requests.Session()
@@ -131,7 +140,7 @@ def main():
     # existing T2 keys
     existing = {}
     for i in range(0, 1000, 200):
-        r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", "user", "--limit", "200", "--offset", str(i), "--format", "json")
+        r = lark("base", "+record-list", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--limit", "200", "--offset", str(i), "--format", "json")
         data = r["data"]; f = data["fields"]; idx = {k: j for j, k in enumerate(f)}
         if not data["data"]:
             break
@@ -200,7 +209,7 @@ def main():
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
             json.dump({"create_records": new_rows[i:i + 200]}, f, ensure_ascii=False); tmp = f.name
         try:
-            res = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T2, "--as", "user", "--json", f"@{tmp}")
+            res = lark("base", "+record-batch-create", "--base-token", BASE, "--table-id", T2, "--as", IDENTITY, "--json", f"@{tmp}")
             print("created", len(res["data"]["record_id_list"]))
         finally:
             Path(tmp).unlink(missing_ok=True)

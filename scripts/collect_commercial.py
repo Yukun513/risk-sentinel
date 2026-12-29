@@ -21,7 +21,9 @@ import requests
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "data" / "coverage_raw.json"
+from common_cfg import settings
+
+OUT = None
 
 QCC_PAT = {
     "L11": r"(?<!历史)经营异常\s*(\d+)", "L12": r"(?<!历史)严重违法\s*(\d+)", "L13": r"(?<!历史)行政处罚\s*(\d+)",
@@ -137,9 +139,13 @@ def main():
     ap.add_argument("--delay", type=float, default=12)
     ap.add_argument("--sites", default="qcc,tyc,qixin,aiqicha")
     ap.add_argument("--refresh", action="store_true", help="强制重新采集已有数据")
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--cdp", default=None)
     args = ap.parse_args()
-
-    ents = json.loads((ROOT / "data/entities.json").read_text(encoding="utf-8"))
+    global OUT
+    st = settings(args.config)
+    OUT = st["raw_path"]
+    ents = json.loads(st["watchlist_path"].read_text(encoding="utf-8"))
     names = [e["name"] for e in ents]
     if args.limit:
         names = names[: args.limit]
@@ -147,7 +153,7 @@ def main():
     out = load_out()
 
     pw = sync_playwright().start()
-    b = pw.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    b = pw.chromium.connect_over_cdp(args.cdp or st["cdp_url"])
     ctx = b.contexts[0]
     page = ctx.new_page()
 

@@ -12,6 +12,7 @@ data/coverage_raw.json
 data/snapshots/
 data/evidence*/
 data/raw*/
+data/_lark_tmp/
 data/source/
 data/*.ndjson
 data/t3_*.json
@@ -24,3 +25,7 @@ data/mr1_changes.json
 data/*.manifest.json
 data/tyc_tables_langhong.json
 reports/
+
+# --- 浏览器登录态与工作区私有数据（不入库）---
+chrome-profiles/
+.workbuddy/

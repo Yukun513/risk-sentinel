@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 """主 Agent：串行调度子 Agent，负责 run_id、闸门、统计与留痕。
 
-MVP 只接通两个只读源：破产爬虫库、拍卖爬虫库。
+适配器分两类，签名不同，由 ADAPTERS 的 kind 明确区分：
+  - db   ：只读本地爬虫库，collect(db_path, since_days) → CollectResult
+  - live ：在线采集，collect(cfg, entities, pace, conn, today) → CollectResult
+
+两类都只产出 RawItem，不判级、不写 T3——判级在 normalizer，落库在本层。
 """
 from __future__ import annotations
 
@@ -12,16 +16,40 @@ from datetime import datetime
 from pathlib import Path
 
 from src.common import db as dbm
+from src.common.pace import PaceState, touch_source_state
 from src.common.runtime import load_config
 from src.common.timeutil import now_cst, now_iso
-from src.subagents.collector import auction_adapter, bankruptcy_adapter
+from src.subagents.collector import (
+    aiqicha_adapter,
+    auction_adapter,
+    bankruptcy_adapter,
+    pccz_adapter,
+    rmfygg_adapter,
+)
 from src.subagents.normalizer.events import build_events
 from src.subagents.rules.engine import apply_rules
 
-ADAPTERS = {
-    "bankruptcy": bankruptcy_adapter.collect,
-    "auction": auction_adapter.collect,
+
+class _LiveAdapter:
+    """在线适配器统一入口：把 (cfg, entities, pace, conn, today) 收敛为一个调用。"""
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def collect(self, cfg, entities, pace, conn, today):
+        return self.fn(cfg, entities, pace, conn=conn, today=today)
+
+
+ADAPTERS: dict[str, dict] = {
+    "pccz": {"kind": "live", "fn": pccz_adapter.collect},
+    "rmfygg": {"kind": "live", "fn": rmfygg_adapter.collect},
+    "aiqicha": {"kind": "live", "fn": aiqicha_adapter.collect},
+    "bankruptcy": {"kind": "db", "fn": bankruptcy_adapter.collect},
+    "auction": {"kind": "db", "fn": auction_adapter.collect},
 }
+
+# 默认跑哪些源：在线三源为主，两个本地库适配器默认不启用（源库缺失）
+DEFAULT_SOURCES = ["pccz", "rmfygg", "aiqicha"]
 
 
 def load_entities(path: str) -> list[dict]:
@@ -51,6 +79,8 @@ def _write_evidence(cfg: dict, event: dict, item_title: str) -> str:
                 "source": event["source"],
                 "source_url": event.get("source_url"),
                 "occur_date": event.get("occur_date"),
+                "case_no": event.get("case_no"),
+                "court": event.get("court"),
                 "captured_at": now_iso(),
                 "detail": event.get("detail"),
             },
@@ -62,9 +92,29 @@ def _write_evidence(cfg: dict, event: dict, item_title: str) -> str:
     return p
 
 
-def run(mode: str = "dry-run", sources: list[str] | None = None, cfg_path: str | None = None) -> dict:
+def _pace_from_cfg(cfg: dict, conn=None, today: str = "") -> PaceState:
+    p = cfg.get("pace") or {}
+    return PaceState(
+        interval_sec=float(p.get("query_interval_sec", 20)),
+        max_consecutive_invalid=int(p.get("stop_after_consecutive_invalid", 2)),
+        daily_limit=int(p.get("daily_limit", 60)),
+        conn=conn,
+        day=today,
+        interval_overrides={k: float(v) for k, v in (p.get("interval_overrides_sec") or {}).items()},
+        limit_overrides={k: int(v) for k, v in (p.get("daily_limit_overrides") or {}).items()},
+    )
+
+
+def run(
+    mode: str = "dry-run",
+    sources: list[str] | None = None,
+    cfg_path: str | None = None,
+    limit_entities: int | None = None,
+) -> dict:
     cfg = load_config(cfg_path)
     entities = load_entities(cfg["watchlist_path"])
+    if limit_entities:
+        entities = entities[:limit_entities]
     conn = dbm.connect(cfg["db_path"])
     for ent in entities:
         dbm.upsert_entity(conn, ent)
@@ -78,16 +128,33 @@ def run(mode: str = "dry-run", sources: list[str] | None = None, cfg_path: str |
     )
     conn.commit()
 
-    picked = sources or list(ADAPTERS.keys())
+    picked = sources or DEFAULT_SOURCES
     stats: dict[str, dict] = {}
     all_events: list[dict] = []
+    today = started[:10]
 
     for name in picked:
-        fn = ADAPTERS.get(name)
-        if not fn:
+        spec = ADAPTERS.get(name)
+        if not spec:
             stats[name] = {"status": "skipped", "reason": "unknown adapter"}
             continue
-        res = fn(cfg["sources"][f"{name}_db"], since_days=int(cfg.get("since_days", 400)))
+        pace = _pace_from_cfg(cfg, conn=conn, today=today)
+        try:
+            if spec["kind"] == "live":
+                res = spec["fn"](cfg, entities, pace, conn=conn, today=today)
+            else:
+                db_key = f"{name}_db"
+                db_path = (cfg.get("sources") or {}).get(db_key)
+                if not db_path:
+                    stats[name] = {"status": "skipped", "reason": f"未配置 sources.{db_key}"}
+                    continue
+                res = spec["fn"](db_path, since_days=int(cfg.get("since_days", 400)))
+        except Exception as e:  # noqa: BLE001  单源异常不拖垮整轮
+            stats[name] = {"status": "failed", "error": str(e), "items": 0,
+                           "matched": 0, "new_events": 0, "duplicates": 0}
+            touch_source_state(conn, name, "failed", str(e), 0)
+            continue
+
         events = build_events(res.items, entities, cfg)
         new_n = 0
         for ev in events:
@@ -96,26 +163,17 @@ def run(mode: str = "dry-run", sources: list[str] | None = None, cfg_path: str |
             ev["evidence_path"] = _write_evidence(cfg, ev, ev["title"])
             if dbm.insert_event(conn, ev):
                 new_n += 1
-            all_events.append(ev)
-        dup_n = len(events) - new_n
+                all_events.append(ev)
         stats[name] = {
             "status": res.status,
             "error": res.error,
             "items": len(res.items),
             "matched": len(events),
             "new_events": new_n,
-            "duplicates": dup_n,
+            "duplicates": len(events) - new_n,
+            "pace": pace.notes(name),
         }
-        conn.execute(
-            """INSERT INTO source_state(source, last_run_at, last_status, last_error, last_count)
-               VALUES(?,?,?,?,?)
-               ON CONFLICT(source) DO UPDATE SET
-                 last_run_at=excluded.last_run_at,
-                 last_status=excluded.last_status,
-                 last_error=excluded.last_error,
-                 last_count=excluded.last_count""",
-            (name, now_iso(), res.status, res.error, len(res.items)),
-        )
+        touch_source_state(conn, name, res.status, res.error, len(res.items))
         conn.commit()
 
     ended = now_iso()

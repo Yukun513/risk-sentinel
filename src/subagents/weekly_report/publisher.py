@@ -79,8 +79,9 @@ def send_text(cfg: dict, text: str) -> dict:
     d = lark.run(
         [
             "im", "+messages-send",
-            "--chat-id", fs.get("report_chat_id") or fs.get("report_user_id"),
-            "--as", "user",
+            *(["--chat-id", fs["report_chat_id"]] if fs.get("report_chat_id")
+              else ["--user-id", fs["report_user_id"]]),
+            "--as", fs.get("identity", "user"),
             "--text", text,
         ],
         timeout=120,

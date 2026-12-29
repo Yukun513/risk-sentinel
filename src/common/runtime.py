@@ -36,8 +36,10 @@ def load_config(path: str | Path | None = None) -> dict:
     # 相对路径按仓库根目录解析
     for key in ("db_path", "evidence_dir", "raw_dir", "watchlist_path"):
         cfg[key] = str((REPO_ROOT / cfg[key]).resolve())
+    # 仅解析本地路径类配置；URL（如 cdp_url）或空串原样保留
     cfg["sources"] = {
-        k: (str((REPO_ROOT / v).resolve()) if not Path(v).is_absolute() else v)
+        k: (v if (not v or "://" in str(v) or Path(str(v)).is_absolute())
+            else str((REPO_ROOT / v).resolve()))
         for k, v in cfg["sources"].items()
     }
     return cfg

@@ -1,0 +1,24 @@
+[
+  {
+    "name": "示例主体甲有限公司",
+    "credit_code": "91510000XXXXXXXXXX",
+    "tags": ["示例标签"],
+    "is_core": true,
+    "status": "active",
+    "aliases": [],
+    "category": "示例类别",
+    "relation": "示例关系",
+    "open_status": "存续"
+  },
+  {
+    "name": "示例主体乙有限公司",
+    "credit_code": "91510000YYYYYYYYYY",
+    "tags": [],
+    "is_core": false,
+    "status": "active",
+    "aliases": [],
+    "category": "示例类别",
+    "relation": "示例关系",
+    "open_status": "存续"
+  }
+]
