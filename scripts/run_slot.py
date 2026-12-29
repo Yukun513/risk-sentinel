@@ -62,16 +62,22 @@ def _py(script: str, *args: str) -> list[str]:
     return [PY, "-X", "utf8", str(ROOT / "scripts" / script), *args]
 
 
+def _cli(args, *rest: str) -> list[str]:
+    cmd = [PY, "-X", "utf8", "-m", "src.main_agent.cli"]
+    if args.config:
+        cmd += ["--config", args.config]
+    return cmd + list(rest)
+
+
 def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
     names = _names(s)
     common = ["--config", args.config] if args.config else []
     if slot == "session":
         return [("session", _py("check_sessions.py", *common))]
     if slot == "aiqicha":
-        return [
-            ("aiqicha-totals", _py("collect_commercial.py", "--sites", "aiqicha", "--delay", "5", "--refresh", *common)),
-            ("aiqicha-details", _py("collect_aiqicha_details.py", *common)),
-        ]
+        # 走 MR 合入的 aiqicha_adapter：CDP Cookie + aqc_ssr 签名 + 浏览器搜索兜底；
+        # --no-t1 避免与单源绑定/T1 口径未定时抢先改 T1，事件与 T6 正常落库
+        return [("aiqicha", _cli(args, "run", "--sources", "aiqicha", "--feishu", "--no-t1"))]
     if slot == "pccz":
         return [("pccz", _py("collect_official_details.py", "--source", "pccz", "--delay", "5", *common))]
     if slot == "rmfygg":

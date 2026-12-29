@@ -27,6 +27,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import time
 import urllib.parse
 from pathlib import Path
@@ -162,15 +163,74 @@ def export_cookies(profile: Path) -> list[dict]:
         pw.stop()
 
 
-def make_session(profile: Path):
+def export_cookies_cdp(cdp_url: str) -> list[dict]:
+    """从已登录的 CDP Chrome 导出 cookie（优先于 persistent profile，复用人工登录态）。"""
+    from playwright.sync_api import sync_playwright
+
+    if not cdp_url:
+        return []
+    pw = sync_playwright().start()
+    browser = pw.chromium.connect_over_cdp(cdp_url)
+    try:
+        if not browser.contexts:
+            return []
+        return browser.contexts[0].cookies()
+    finally:
+        browser.close()
+        pw.stop()
+
+
+class BrowserSearcher:
+    """requests SSR 搜索返回空结果时的兜底：用 CDP 浏览器打开搜索页读取 pageData。"""
+
+    def __init__(self, cdp_url: str):
+        from playwright.sync_api import sync_playwright
+
+        self.pw = sync_playwright().start()
+        self.browser = self.pw.chromium.connect_over_cdp(cdp_url)
+        ctx = self.browser.contexts[0]
+        self.page = ctx.new_page()
+
+    def search(self, name: str, expected_cc: str = "") -> dict[str, Any] | None:
+        self.page.goto(f"{SITE}/s?q=" + urllib.parse.quote(name), timeout=40000, wait_until="domcontentloaded")
+        self.page.wait_for_timeout(2500)
+        d = self.page.evaluate("() => window.pageData || null") or {}
+        rl = ((d.get("result") or {}).get("resultList") or [])
+        return _pick_search_ent(rl, name, expected_cc, d.get("isLogin"))
+
+    def close(self) -> None:
+        try:
+            self.page.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.browser.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.pw.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def make_session(profile: Path, cdp_url: str = ""):
     import requests
 
-    cookies = export_cookies(profile)
+    cookies: list[dict] = []
+    if cdp_url:
+        try:
+            cookies = export_cookies_cdp(cdp_url)
+        except Exception:  # noqa: BLE001
+            cookies = []
+    if not cookies:
+        cookies = export_cookies(profile)
     if not cookies:
         return None
     sess = requests.Session()
     for c in cookies:
-        sess.cookies.set(c["name"], c["value"], domain=c.get("domain", ".baidu.com"))
+        domain = c.get("domain", ".baidu.com")
+        if "baidu.com" in domain or "aiqicha" in domain:
+            sess.cookies.set(c["name"], c["value"], domain=".baidu.com")
     sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/"})
     return sess
 
@@ -187,6 +247,20 @@ def _pack_search_ent(ent: dict, logged_in) -> dict[str, Any]:
     }
 
 
+def _pick_search_ent(rl: list[dict], name: str, expected_cc: str = "", logged_in=None) -> dict[str, Any]:
+    if expected_cc:
+        for ent in rl:
+            if (ent.get("regNo") or "") == expected_cc:
+                return _pack_search_ent(ent, logged_in)
+    for ent in rl:
+        title = (ent.get("titleName") or ent.get("entName") or "")
+        title = title.replace("<em>", "").replace("</em>", "")
+        if title == name or (ent.get("regNo") and ent.get("regNo") == name):
+            return _pack_search_ent(ent, logged_in)
+    return {"pid": "", "self_risk": None, "union_risk": None,
+            "open_status": "", "reg_no": "", "logged_in": logged_in, "empty": True}
+
+
 def search_company(sess, name: str, expected_cc: str = "") -> dict[str, Any] | None:
     """搜索并精确匹配企业。存在同名企业时优先选 regNo == expected_cc 的主体，防串到已注销同名公司。"""
     r = sess.get(f"{SITE}/s?q=" + urllib.parse.quote(name), timeout=25)
@@ -200,17 +274,7 @@ def search_company(sess, name: str, expected_cc: str = "") -> dict[str, Any] | N
     except Exception:  # noqa: BLE001
         return None
     rl = (d.get("result") or {}).get("resultList") or []
-    logged_in = d.get("isLogin")
-    if expected_cc:
-        for ent in rl:
-            if (ent.get("regNo") or "") == expected_cc:
-                return _pack_search_ent(ent, logged_in)
-    for ent in rl:
-        title = (ent.get("titleName") or "").replace("<em>", "").replace("</em>", "")
-        if title == name or (ent.get("regNo") and ent.get("regNo") == name):
-            return _pack_search_ent(ent, logged_in)
-    return {"pid": "", "self_risk": None, "union_risk": None,
-            "open_status": "", "reg_no": "", "logged_in": logged_in}
+    return _pick_search_ent(rl, name, expected_cc, d.get("isLogin"))
 
 
 def _fetch_compdata(sess, path: str, pid: str, params: dict | None = None, need_sign: bool = True) -> dict:
@@ -427,12 +491,14 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
 
     sub_interval = _sub_interval(cfg)
     profile = _profile_dir(cfg)
+    cdp_url = (cfg.get("sources") or {}).get("cdp_url") or os.environ.get("RISK_CDP_URL") or "http://127.0.0.1:9222"
     try:
-        sess = make_session(profile)
+        sess = make_session(profile, cdp_url=cdp_url)
     except Exception as e:  # noqa: BLE001
         return CollectResult("aiqicha", [], "failed", f"cookie 导出失败: {e}")
     if sess is None:
         return CollectResult("aiqicha", [], "failed", "cookie 为空，需先人工扫码登录")
+    searcher: BrowserSearcher | None = None
 
     day_ts = _ts(today)
     day = day_ts[:10]
@@ -465,9 +531,23 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
         try:
             pace.wait("aiqicha")
             info = search_company(sess, name, expected_cc=expected_cc)
+            if info is None or not info.get("pid"):
+                # requests SSR 搜索偶发返回空 resultList：用已登录 CDP 浏览器打开搜索页兜底
+                if searcher is None:
+                    try:
+                        searcher = BrowserSearcher(cdp_url)
+                    except Exception as e:  # noqa: BLE001
+                        searcher = None
+                        errs.append(f"{name}: 浏览器搜索不可用 {str(e)[:60]}")
+                if searcher is not None:
+                    _nap()
+                    info = searcher.search(name, expected_cc=expected_cc) or info
             if (info is None or not info.get("pid")) and expected_cc and expected_cc != name:
                 _nap()
                 info = search_company(sess, expected_cc)
+                if (info is None or not info.get("pid")) and searcher is not None:
+                    _nap()
+                    info = searcher.search(expected_cc) or info
         except Exception as e:  # noqa: BLE001
             pace.record("aiqicha", valid=False)
             errs.append(f"{name}: {e}")
@@ -684,5 +764,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
 
     if conn is not None:
         conn.commit()
+    if searcher is not None:
+        searcher.close()
     status = "ok" if not errs else ("partial" if ok_n else "failed")
     return CollectResult("aiqicha", items, status, "; ".join(errs)[:800])
