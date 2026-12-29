@@ -214,13 +214,49 @@ def run(
     }
 
 
+def run_daily_flow(
+    mode: str = "production",
+    sources: list[str] | None = None,
+    cfg_path: str | None = None,
+    limit_entities: int | None = None,
+    publish_card: bool = True,
+    write_tables: bool = True,
+    dry_run: bool = False,
+) -> dict:
+    """主 Agent 生产日流程：采集 → 登记子 Agent（研判+填表）→ 产出子 Agent（每日卡片）。"""
+    from src.subagents.output import agent as output_agent
+    from src.subagents.registrar import agent as registrar_agent
+
+    cfg = load_config(cfg_path)
+    r = run(mode=mode, sources=sources, cfg_path=cfg_path, limit_entities=limit_entities)
+    day = (r.get("started_at") or "")[:10]
+    conn = dbm.connect(cfg["db_path"])
+    try:
+        entities = load_entities(cfg["watchlist_path"])
+        stats = r.get("stats") or {}
+        ok_sources = [k for k, v in stats.items() if isinstance(v, dict) and v.get("status") in ("ok", "partial")]
+        reg = registrar_agent.register_events(
+            conn, cfg, r.get("events") or [], run_id=r["run_id"], day=day,
+            entities=entities, sources_ok=ok_sources, stats=stats,
+            started=r.get("started_at", ""), ended=r.get("ended_at", ""),
+            write_t2=write_tables, write_t3=write_tables, write_t1=write_tables, log_t6=write_tables,
+            dry_run=dry_run or not write_tables,
+        )
+    finally:
+        conn.close()
+    card = None
+    if publish_card and not dry_run and write_tables:
+        card = output_agent.send_daily_card(cfg, day=day)
+    return {"run": r, "register": reg, "card": card}
+
+
 def run_weekly(week: str | None = None, start: str | None = None, end: str | None = None,
                publish: bool = False, send: bool = False, offline: bool = False,
                cfg_path: str | None = None) -> dict:
-    """周报子 Agent：由主 Agent 统一入口调度（懒加载，避免日常三源采集依赖 matplotlib）。"""
-    from src.subagents.weekly_report import agent as weekly_agent
+    """产出子 Agent 的周报入口（懒加载 weekly_report，避免日常采集依赖 matplotlib）。"""
+    from src.subagents.output import agent as output_agent
 
-    return weekly_agent.run(
+    return output_agent.run_weekly(
         week=week, start=start, end=end, publish=publish, send=send,
         offline=offline, cfg_path=cfg_path,
     )

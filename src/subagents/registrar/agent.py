@@ -1,0 +1,161 @@
+# -*- coding: utf-8 -*-
+"""登记数据子 Agent：对采集到的事件做研判（摘要/影响/动作）并写入台账。
+
+职责边界：
+- 输入：主 Agent 采集并归一化后的 events（或任意来源的事件 dict）；
+- 研判：35 因子规则 + 可选 LLM 润色（analyst.analyze_event）；
+- 填表：SQLite events、飞书 T2 异常总表、T3 每日新增异常表、T1 企业总表 35 因子列、T6 查询留痕。
+不负责网络采集，也不负责卡片/周报发布（由产出子 Agent 负责）。
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from src.common import db as dbm
+from src.common.timeutil import now_cst, now_iso
+
+from . import analyst
+
+
+def _entity_map(conn, entities: list[dict] | None = None) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    if entities:
+        for e in entities:
+            if e.get("name"):
+                out[e["name"]] = e
+    try:
+        for row in conn.execute("SELECT * FROM entities"):
+            d = dict(row)
+            out.setdefault(d["name"], d)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _row_to_event(r: dict) -> dict:
+    ev = dict(r)
+    try:
+        ev["detail"] = json.loads(ev.get("detail_json") or "{}")
+    except Exception:  # noqa: BLE001
+        ev["detail"] = {}
+    return ev
+
+
+def enrich_event(ev: dict, ent: dict | None, cfg: dict | None) -> dict:
+    """研判单个事件：补 detail.analysis（summary/impact/action）与合法严重度。"""
+    ev = dict(ev)
+    ev["detail"] = dict(ev.get("detail") or {})
+    ana = analyst.analyze_event(ev, ent, cfg)
+    if ev.get("level") not in analyst.VALID_LEVELS:
+        ev["level"] = "P2"
+    ev["detail"]["analysis"] = ana
+    return ev
+
+
+def _persist(conn, ev: dict) -> bool:
+    """插入或更新事件（保证研判结果写进 detail_json 供填表使用）。返回是否新插入。"""
+    inserted = dbm.insert_event(conn, ev)
+    if not inserted:
+        try:
+            conn.execute(
+                """UPDATE events SET title=?, category=?, subcategory=?, level=?, confidence=?,
+                     detail_json=?, updated_at=? WHERE norm_key=?""",
+                (
+                    ev.get("title") or "", ev.get("category") or "", ev.get("subcategory") or "",
+                    ev.get("level") or "P2", int(ev.get("confidence", 100)),
+                    json.dumps(ev.get("detail") or {}, ensure_ascii=False), now_iso(), ev["norm_key"],
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return inserted
+
+
+def _today_events(conn, day: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM events WHERE substr(found_at,1,10)=? ORDER BY created_at",
+        (day,),
+    ).fetchall()
+    return [_row_to_event(dict(r)) for r in rows]
+
+
+def register_events(
+    conn,
+    cfg: dict,
+    events: list[dict],
+    run_id: str = "",
+    day: str = "",
+    entities: list[dict] | None = None,
+    sources_ok: list[str] | None = None,
+    stats: dict | None = None,
+    started: str = "",
+    ended: str = "",
+    write_t2: bool = True,
+    write_t3: bool = True,
+    write_t1: bool = True,
+    log_t6: bool = True,
+    dry_run: bool = False,
+) -> dict:
+    """研判 events 并登记到本地库与飞书台账。单步失败记录到 errors，不阻断其他步骤。"""
+    from src.subagents.notifier import feishu
+    from src.subagents.notifier import t1 as t1_mod
+
+    day = day or now_cst().strftime("%Y-%m-%d")
+    emap = _entity_map(conn, entities)
+    errors: list[str] = []
+    enriched: list[dict] = []
+    new_n = 0
+    for raw in events or []:
+        ev = enrich_event(raw, emap.get(raw.get("entity_name") or ""), cfg)
+        enriched.append(ev)
+        if not dry_run:
+            try:
+                if _persist(conn, ev):
+                    new_n += 1
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"persist: {e}")
+    if not dry_run:
+        try:
+            conn.commit()
+        except Exception:  # noqa: BLE001
+            pass
+
+    result: dict[str, Any] = {
+        "ok": True, "day": day, "processed": len(enriched), "new_events": new_n,
+        "t2": None, "t3": None, "t1": None, "t6": None, "errors": errors,
+    }
+    if dry_run:
+        return result
+
+    if write_t2:
+        try:
+            result["t2"] = feishu.sync_events(conn, cfg, to="t2")
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"t2: {e}")
+    if write_t3:
+        try:
+            today = _today_events(conn, day)
+            if not today and enriched:
+                today = enriched
+            result["t3"] = feishu.replace_daily_t3(cfg, day, today, emap)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"t3: {e}")
+    if write_t1:
+        try:
+            result["t1"] = t1_mod.sync_t1(
+                conn, cfg, sources=sources_ok, dry_run=False,
+                baseline_cutoff=started or None,
+            )
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"t1: {e}")
+    if log_t6 and stats:
+        try:
+            result["t6"] = feishu.log_collect(
+                conn, cfg, run_id or f"register-{day}", stats,
+                started or now_iso(), ended or now_iso(), entities=len(emap),
+            )
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"t6: {e}")
+    result["ok"] = not errors
+    return result

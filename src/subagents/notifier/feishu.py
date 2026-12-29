@@ -43,7 +43,7 @@ T2_FIELDS = {
     "原文链接", "关联项目/资产包", "责任跟进人", "备注",
 }
 T3_FIELDS = {
-    "日期", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
+    "日期", "新增日期", "今日状态", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
     "变动前", "变动后", "严重度", "对我方影响", "建议动作", "处置状态",
     "备注", "原文链接",
 }
@@ -191,9 +191,21 @@ def _dt(s: str) -> str:
     return ""
 
 
+def _analysis(ev: dict) -> dict:
+    return ((ev.get("detail") or {}).get("analysis") or {}) if isinstance(ev.get("detail"), dict) else {}
+
+
+def _summary(ev: dict) -> str:
+    a = _analysis(ev)
+    return str(a.get("summary") or ev.get("title") or ev.get("subcategory") or "")
+
+
 def _advice(ev: dict) -> tuple[str, str]:
     from src.subagents.normalizer.factors import default_impact_action, parse_factor
 
+    a = _analysis(ev)
+    if a.get("impact") or a.get("action"):
+        return (str(a.get("impact") or ""), str(a.get("action") or ""))
     f = parse_factor(ev.get("subcategory") or "")
     if f is not None:
         return default_impact_action(f.code)
@@ -226,7 +238,7 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
         "事件日期": _dt(ev.get("occur_date") or ""),
         "事件一级": cat,
         "事件二级": t2_sub,
-        "事件摘要": ev.get("title") or ev["subcategory"],
+        "事件摘要": _summary(ev),
         "变动前": str(extra.get("before") or ""),
         "变动后": str(extra.get("after") or ""),
         "严重度": ev["level"],
@@ -256,7 +268,7 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
         "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
         "事件一级": _t3_category(cat),
         "事件二级": sub,
-        "事件摘要": ev.get("title") or ev["subcategory"],
+        "事件摘要": _summary(ev),
         "变动前": str(extra.get("before") or ""),
         "变动后": str(extra.get("after") or ""),
         "严重度": ev["level"] if ev["level"] in SEVERITIES else "P2",
@@ -267,6 +279,94 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
         "备注": f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}",
     }
     return _clean(rec, T3_FIELDS)
+
+
+def build_daily_t3_rows(events: list[dict], entity_map: dict[str, dict] | None = None,
+                        day: str = "") -> list[dict]:
+    """把某日新增事件聚合为 T3 每日新增异常表的行（每公司一行；无新增一行汇总）。"""
+    entity_map = entity_map or {}
+    day = day or now_iso()[:10]
+    order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+    by_comp: dict[str, list[dict]] = {}
+    for ev in events:
+        if isinstance(ev.get("detail_json"), str) and "detail" not in ev:
+            ev = _row_to_event(ev)
+        name = ev.get("entity_name") or ""
+        if name:
+            by_comp.setdefault(name, []).append(ev)
+    rows: list[dict] = []
+    for name, evs in by_comp.items():
+        ent = entity_map.get(name) or {}
+        if len(evs) == 1:
+            rec = event_to_t3(evs[0], ent)
+            rec.update({
+                "日期": f"{day} 00:00", "新增日期": f"{day} 00:00", "今日状态": ["有新增"],
+            })
+            rows.append(rec)
+            continue
+        cats = [ev.get("category") or "其他" for ev in evs]
+        sevs = sorted((ev.get("level") or "P2" for ev in evs), key=lambda x: order.get(x, 9))
+        impacts = "；".join(dict.fromkeys(_advice(e)[0] for e in evs if _advice(e)[0]))[:400]
+        actions = "；".join(dict.fromkeys(_advice(e)[1] for e in evs if _advice(e)[1]))[:400]
+        summary = "；".join(f"{i + 1}) {_summary(e)}" for i, e in enumerate(evs))[:900]
+        rec = {
+            "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
+            "企业名称": name, "统一社会信用代码": evs[0].get("credit_code") or ent.get("credit_code") or "",
+            "今日状态": ["有新增"], "事件一级": [cats[0] if len(set(cats)) == 1 else "其他"],
+            "事件二级": f"当日多项新增（{len(evs)}项）", "事件摘要": summary,
+            "严重度": sevs[0] if sevs else "P2", "对我方影响": impacts, "建议动作": actions,
+            "处置状态": "待确认", "备注": f"当日新增 {len(evs)} 项（公司级汇总）",
+        }
+        rows.append(_clean(rec, T3_FIELDS))
+    if not rows:
+        rows.append({
+            "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
+            "企业名称": "今日无任何公司新增", "统一社会信用代码": "",
+            "今日状态": ["今日无新增"], "事件摘要": "今日无任何公司新增",
+            "备注": "每日记录：今日无任何公司新增",
+        })
+    return rows
+
+
+def replace_daily_t3(cfg: dict, day: str, events: list[dict],
+                     entity_map: dict[str, dict] | None = None) -> dict:
+    """重写某日 T3 每日新增表：先删当日旧行，再按公司聚合写入。"""
+    fs = cfg["feishu"]
+    tid = (fs.get("tables") or {}).get("t3")
+    if not tid:
+        raise LarkError("未配置 tables.t3")
+    ids: list[str] = []
+    offset = 0
+    while True:
+        d = _run([
+            "base", "+record-list", "--base-token", fs["base_token"], "--table-id", tid,
+            "--as", fs.get("identity", "user"), "--limit", "200", "--offset", str(offset),
+            "--format", "json",
+        ]).get("data") or {}
+        cols = d.get("fields") or []
+        rows = d.get("data") or []
+        rids = d.get("record_id_list") or []
+        pos = {c: k for k, c in enumerate(cols)}
+        for rid, row in zip(rids, rows):
+            dates = [str(row[pos.get(k, -1)] if k in pos else "")[:10] for k in ("日期", "新增日期")]
+            if day in dates:
+                ids.append(rid)
+        if not rows or len(rows) < 200:
+            break
+        offset += len(rows)
+    deleted = 0
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        _run([
+            "base", "+record-delete", "--base-token", fs["base_token"], "--table-id", tid,
+            "--as", fs.get("identity", "user"), "--json", json.dumps({"record_id_list": chunk}),
+            "--yes",
+        ])
+        deleted += len(chunk)
+    out_rows = build_daily_t3_rows(events, entity_map, day)
+    _batch_create(cfg, "t3", out_rows)
+    return {"ok": True, "deleted": deleted, "created": len(out_rows),
+            "companies": len({r.get("企业名称") for r in out_rows if "有新增" in (r.get("今日状态") or [])})}
 
 
 # ---------------- T6 数据源表 ----------------

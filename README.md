@@ -92,7 +92,32 @@ C:/Python314/python -X utf8 scripts/ingest_manual.py --dry-run
 
 > 生产解释器为 `C:\Python314\python`（已装 requests / playwright）。bash 默认 python 无 requests，测试务必用完整路径。
 
-## 3. 目录
+## 3. 主 Agent 生产流程（采集 → 登记 → 产出）
+
+代码边界按三个 Agent 收敛：
+
+| 角色 | 代码 | 职责 |
+|---|---|---|
+| 主 Agent | `src/main_agent/orchestrator.py` | 调度采集 → 调用登记子 Agent → 调用产出子 Agent；负责 run_id、统计、异常隔离 |
+| 登记子 Agent | `src/subagents/registrar/` | 对事件做研判（摘要/对我方影响/建议动作，规则 + 可选 LLM），写 SQLite + 飞书 T1/T2/T3/T6 |
+| 产出子 Agent | `src/subagents/output/` | 读 T3 发每日卡片；生成/发布周报并发送群链接 |
+
+```bash
+# 主 Agent 生产日流程：采集 → 登记（研判+填表）→ 每日卡片
+C:/Python314/python -X utf8 -m src.main_agent.cli daily --sources pccz,rmfygg,aiqicha
+C:/Python314/python -X utf8 -m src.main_agent.cli daily --dry-run --limit-entities 1
+C:/Python314/python -X utf8 -m src.main_agent.cli daily --no-card      # 只登记不发卡
+
+# 产出子 Agent 单独发卡 / 周报
+C:/Python314/python -X utf8 -m src.main_agent.cli card --dry-run
+C:/Python314/python -X utf8 -m src.main_agent.cli weekly --publish --send
+```
+
+- 登记子 Agent 的 `register_events` 会：研判并补 `detail.analysis` → 幂等写 SQLite → 同步 T2 新事件 → 重写 T3 当日汇总（每公司一行，无新增一行“今日无任何公司新增”）→ 更新 T1 35 因子列 → 写 T6；单步失败记录 errors，不阻断其他步骤。
+- 产出子 Agent 的 `send_daily_card` 读取 T3 当日记录，发送到 `feishu.report_chat_id`（风控哨兵群）；周报委托 `weekly_report` 子 Agent 生成 Markdown/图表/飞书文档/群消息。
+- 定时脚本仍保留 `run_slot.py` 的采集/兼容槽位；当数据源都由 Collector 适配器提供后，`RiskMonitorDaily` 可直接改调 `cli daily`。天眼查等尚未适配的源暂由 scripts 槽位采集，属于过渡态。
+
+## 4. 目录
 
 ```
 config/runtime.json          运行时配置（路径、源、限频、飞书表 ID）——gitignore
@@ -117,7 +142,7 @@ scripts/                     run_daily.bat + common_cfg.py（主流水线）；�
 tests/                       单测（共 69 项，含 factors/T1/aiqicha 工商快照/pccz 案件库回归）
 ```
 
-## 4. 适配器契约
+## 5. 适配器契约
 
 两类适配器签名不同，由 `orchestrator.ADAPTERS` 的 `kind` 区分：
 
@@ -133,7 +158,7 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
 
 `RawItem` 字段：`source / source_id / title / occur_date / url / amount / case_no / court / raw_text / extra`
 
-## 5. 设计约束
+## 6. 设计约束
 
 - **只读源库**：本地爬虫库以 `mode=ro` 打开，不写源库；
 - **本地快照读写**：aiqicha 读写 `aqc_snapshot` / `aqc_biz_snapshot` / `aqc_factor_base` / `aqc_factor_items` 做跨运行基线与 delta 比对（幂等键含变动前后值与递增序号，`collect` 结束自行 `commit`）；
@@ -143,7 +168,7 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
 - **失败可见**：源不可达/解析失败 → `status=failed` 并记 error，不静默跳过；
 - **空结果不推断**：零结果只记数量，不写「无风险」。
 
-## 6. 台账字段口径（2026-12-28 实测）
+## 7. 台账字段口径（2026-12-28 实测）
 
 | 表 | 字段数 | 关键字段 |
 |---|---|---|
@@ -164,7 +189,7 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
 - **T3 每日新增表**：默认由朱紫怡 `scripts/daily_diff.py` 维护（T3 最新字段 `新增日期`/`今日状态`、股东名清洗、按日删除重建与公司级汇总行）。流水线 `run --feishu` 默认写 T2+T1+T6，**不触碰 T3**；只有显式 `--table t3` 才走逐条事件写 T3。
 
 
-## 7. 测试与全量实测结果（2026-12-29）
+## 8. 测试与全量实测结果（2026-12-29）
 
 - 单测：**70 项全部通过**（覆盖 35 因子映射、爱企查 `aqc_ssr` 签名与防蜜罐信用代码校验、同名按信用代码选主体、01–09/10 快照 diff、11/24/28 及 17/18 立案开庭新增明细 diff、T1 同案号跨源去重与防覆盖/防重复累加/`baseline_cutoff` 基线种子、pccz 公开案件库当事人角色与组织形式变体匹配、T2/T3 旧短名规范化、`--feishu` 默认同步 T1 接线）。
 - 全量 31 家真跑 `run --feishu`（run_id `run-20261229-100718-009449`，耗时约 32 分钟）：
@@ -173,7 +198,7 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
   - `aiqicha`：初跑 30/31 成功（「陕西大江置业有限公司」因存在同名已注销公司被信用代码校验拦截，改按 `credit_code` 匹配后已补采成功），现 **31/31 家工商基线齐**；存量实测 11 非零 2 家、24 非零 7 家、28 非零 9 家、32 非零 22 家；
   - **T1 真写**：本轮更新 15 行并复核回读一致；`baseline_cutoff` 确保 21 条历史旧公告不重复加到天眼查基数、57 条新事件正常累加（`t1_applied` 共 79 条含哨兵），存量列 `max` 策略保住天眼查较高原值；T6 写入 3 条查询留痕。（注：此为早期全量放开策略的实测记录；测试期写入的 57 条非白名单累加与 40 行 T2 记录已回滚清理，当前默认白名单仅 `01–10`，对 T1 的 17/18/19/20 等列 0 改动。）
 
-## 8. 已知缺口
+## 9. 已知缺口
 
 1. ~~`pccz` 全称召回失效~~（2026-12-29 已修复）：原公告库 `gglb` 只索引标题导致召回失效，已迁移至公开案件库 `gkajlb`（结构化返回被申请人/申请人/经办法院/类型/日期），全称优先 + 简称兜底 + 被申请人组织形式变体匹配，在线实测召回成都中电 2 条（26/27 各 1）与荃森 3 条旧名案件，自动剔除同名前缀不同主体（成都中电线缆）。
 2. **商业明细与官网路由层未建（对照方案 1）**：当前三源为并列独立全量查询；旧天眼查脚本 `collect_commercial.py` 只抓页面风险计数正则，**没有**抓天眼查 `/sifa`、`/jingxian` 明细表，主流水线亦无天眼查适配器；缺「商业源计数 diff → 按因子标签路由官网 → 被拦进人机协同队列并落 T2『明细待补』」的调度层与队列表；zxgk / gsxt / 信用中国 / 税务局官网适配器均未开发。
@@ -188,7 +213,7 @@ collect(cfg, entities, pace, conn=None, today="") -> CollectResult
    - 周报模块 `src/subagents/weekly_report/` 与 `scripts/make_weekly_charts.py` 保持朱紫怡实现，仅在图表底部图注补充 rmfygg 近似口径说明。
 7. **计划任务残留**：如曾注册 `Sentinel*` 计划任务，需手动核查：`schtasks /query /fo LIST | findstr Sentinel`。
 
-## 9. 下一步（按优先级）
+## 10. 下一步（按优先级）
 
 1. 验证天眼查账号对 `/sifa`、`/jingxian` 明细表的访问权限，接入天眼查明细适配器（优先补 12–23、29 等商业明细可直接覆盖的因子）；
 2. 实现「商业源快照计数 diff → 按因子标签路由对应官网 → 查到落 T2 / 被拦进人机协同队列并落 T2『明细待补』」调度层；
