@@ -12,11 +12,10 @@
 ```
 src/common/          db.py runtime.py timeutil.py
 src/main_agent/      cli.py orchestrator.py
-src/subagents/       collector/(bankruptcy,auction,base) normalizer/events.py
-                     rules/engine.py notifier/feishu.py
+src/subagents/       collector/(pccz,rmfygg,aiqicha,bankruptcy,auction,base)
+                     normalizer/(events,factors) rules/engine.py notifier/(feishu,t1)
 scripts/             collect_commercial, collect_tyc_basic, collect_aiqicha_details,
-                     daily_diff, update_t5_basic, rebuild_base_v1/v2/v3,
-                     apply_v2/v3_changes, register_coverage, run_daily.bat
+                     daily_diff, update_t5_basic, common_cfg.py, run_daily.bat（一次性改表脚本已删）
 config/              config.example.json（模板）
 data/                entities.json（31 家朗基系）
 tests/               test_mvp.py（8 个单测）
