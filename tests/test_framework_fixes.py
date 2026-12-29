@@ -95,6 +95,7 @@ class TestAiqichaBrowserFallback(unittest.TestCase):
              mock.patch.object(aiqicha_adapter, "BrowserSearcher", return_value=fake_searcher), \
              mock.patch.object(aiqicha_adapter, "fetch_basic_all", side_effect=lambda s, p: kw["basic"]), \
              mock.patch.object(aiqicha_adapter, "fetch_suspect_holder", return_value="李*"), \
+             mock.patch.object(aiqicha_adapter, "fetch_risk_intel", return_value=[]), \
              mock.patch.object(aiqicha_adapter, "_fetch_compdata", side_effect=kw["compdata"]):
             res = aiqicha_adapter.collect(cfg, [dict(ENT)], pace, conn=conn, today="2026-12-29 09:00:00")
         self.assertEqual(res.status, "ok")

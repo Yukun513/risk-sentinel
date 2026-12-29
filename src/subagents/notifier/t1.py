@@ -65,6 +65,11 @@ def _num(v) -> int:
         return 0
 
 
+def _today_str() -> str:
+    from src.common.timeutil import now_cst
+    return now_cst().strftime("%Y-%m-%d")
+
+
 def _norm_case_no(v) -> str:
     s = str(v or "").strip()
     s = "".join(s.split())
@@ -148,6 +153,9 @@ def plan_t1_updates(
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
     accumulate_codes: set[str] | None = None,
+    respect_primary: bool = False,
+    cfg: dict | None = None,
+    primary_counts: dict[str, dict[str, int]] | None = None,
     factor_weights: dict[str, float] | None = None,
 ) -> tuple[dict[str, dict], dict[str, list[tuple]], list[dict], set[str]]:
     """纯计算生成 T1 更新计划。
@@ -161,7 +169,7 @@ def plan_t1_updates(
     cc_to_name = {(e.get("credit_code") or "").strip(): e["name"] for e in local_entities if e.get("credit_code")}
 
     # 本地事件（按来源过滤）
-    sql = "SELECT norm_key, entity_name, credit_code, subcategory, level, source, case_no, created_at FROM events"
+    sql = "SELECT norm_key, entity_name, credit_code, subcategory, level, source, case_no, created_at, occur_date FROM events"
     ev_rows = [dict(r) for r in conn.execute(sql).fetchall()]
     if sources is not None:
         src_set = set(sources)
@@ -206,6 +214,19 @@ def plan_t1_updates(
 
     include_stock = sources is None or "aiqicha" in sources
 
+    # 主源口径保护（方案 B）：routing.primary 决定 T1 由谁写，交叉源只做 T2 核验/提示不混加 T1 数字列
+    primary_of: dict[str, str] = {}
+    if respect_primary:
+        from src.subagents.verifier import routing as _rt
+        for _c, _r in _rt.merged_routes(cfg).items():
+            _p = _r.get("primary") or []
+            primary_of[_c] = str(_p[0]) if _p else ""
+        # 仅主源为商业源爱企查（提供存量 total）时才写 aiqicha stock_total，不再多源 max 混写
+        if not any(primary_of.get(c) in ("aiqicha", "aiqicha_detail") for c in STOCK_FACTOR_CODES):
+            include_stock = False
+    primary_counts = primary_counts or {}
+    ent_primary_counts: dict[str, int] = {}
+
     updates: dict[str, dict] = {}
     applied_by_rid: dict[str, list[tuple]] = {}
     details: list[dict] = []
@@ -231,6 +252,32 @@ def plan_t1_updates(
             and r["norm_key"] not in applied_keys
             and (sources is None or r["_factor_code"] in covered_codes)
         ]
+        if respect_primary:
+            # 主源为 aiqicha 的因子只累加 aiqicha 事件；主源为 pccz 的事件流主源因子只累加 pccz 增量；
+            # 主源为 tyc/rmfygg/manual 的因子不走事件累加（tyc 由 primary_counts 当前在册总数覆盖）。
+            ent_primary_counts = primary_counts.get(ent_name) or primary_counts.get(t1_name) or {}
+
+            def _is_primary_ev(r: dict) -> bool:
+                code = r["_factor_code"]
+                p0 = primary_of.get(code, "")
+                src = r.get("source") or ""
+                if p0 in ("aiqicha", "aiqicha_detail"):
+                    return src == "aiqicha"
+                if p0 == "pccz":
+                    # 仅累加发生日期为当日的 pccz 新案，防历史召回新入库后倒灌进 T1 天眼查破产基数
+                    return src == "pccz" and str(r.get("occur_date") or "")[:10] >= _today_str()
+                return False
+
+            # pccz 事件流主源因子的允许累加集合不受 DEFAULT_ACCUMULATE_CODES(01–10) 限制
+            if primary_of:
+                pccz_codes = {c for c, p0 in primary_of.items() if p0 == "pccz"}
+                for r in ent_events:
+                    if (r["_factor_code"] in pccz_codes and r["_factor_code"] not in STOCK_FACTOR_CODES
+                            and r["norm_key"] not in applied_keys and _is_primary_ev(r)
+                            and r not in pending_acc
+                            and (sources is None or r["_factor_code"] in covered_codes)):
+                        pending_acc.append(r)
+            pending_acc = [r for r in pending_acc if _is_primary_ev(r)]
 
         if mode == "accumulate":
             # 同企业同因子同案号跨源去重（如 rmfygg 公告与爱企查开庭/立案明细指同一案件只计 1 次）；
@@ -249,9 +296,17 @@ def plan_t1_updates(
             for code in STOCK_FACTOR_CODES:
                 if not include_stock or (sources is not None and code not in covered_codes):
                     continue
+                if respect_primary and primary_of.get(code) not in ("aiqicha", "aiqicha_detail"):
+                    continue
                 if code in smap_all:
                     st = smap_all[code]
                     new_vals[code] = st if stock_policy == "overwrite" else max(cur_vals[code], st)
+            if respect_primary and ent_primary_counts:
+                # 主源当前在册计数直接覆盖对应主源列（主源唯一口径，不再 max 或多源混合）；未抓到的不动原值
+                for code, cnt in ent_primary_counts.items():
+                    if code in FACTORS and primary_of.get(code) in ("tyc", "tyc_basic", "qcc", "qixin") \
+                            and cnt is not None and int(cnt) >= 0:
+                        new_vals[code] = int(cnt)
         elif mode == "local_count":
             for code in covered_codes - STOCK_FACTOR_CODES:
                 new_vals[code] = sum(1 for r in ent_events if r["_factor_code"] == code)
@@ -358,6 +413,8 @@ def sync_t1(
     seed_existing: bool = False,
     baseline_cutoff: str | None = None,
     accumulate_codes: set[str] | None = None,
+    respect_primary: bool = False,
+    primary_counts: dict[str, dict[str, int]] | None = None,
     factor_weights: dict[str, float] | None = None,
 ) -> dict:
     """读取飞书 T1，计算并（非 dry_run 时）批量更新 35 因子列与汇总列。
@@ -375,7 +432,8 @@ def sync_t1(
     updates, applied_by_rid, details, baseline_keys = plan_t1_updates(
         conn, recs, mode=mode, stock_policy=stock_policy, sources=sources,
         seed_existing=seed_existing, baseline_cutoff=baseline_cutoff,
-        accumulate_codes=accumulate_codes,
+        accumulate_codes=accumulate_codes, respect_primary=respect_primary, cfg=cfg,
+        primary_counts=primary_counts,
         factor_weights=factor_weights or weight_mod.load_weights(cfg),
     )
     if dry_run or not updates:

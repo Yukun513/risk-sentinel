@@ -82,6 +82,25 @@ def _today_events(conn, day: str) -> list[dict]:
     return [_row_to_event(dict(r)) for r in rows]
 
 
+def load_count_diff_items(cfg: dict, day: str) -> list[dict]:
+    """读取 daily_diff（--no-t3 模式）落盘的当日计数/快照 diff 条目；仅当日期匹配时合并，防跨天污染。"""
+    from pathlib import Path
+    raw_dir = cfg.get("raw_dir") or ""
+    candidates = []
+    if raw_dir:
+        candidates.append(Path(raw_dir).parent / "today_count_diff.json")
+    candidates.append(Path(__file__).resolve().parents[3] / "data" / "today_count_diff.json")
+    for p in candidates:
+        try:
+            if p.exists():
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if data.get("day") == day and isinstance(data.get("items"), list):
+                    return data["items"]
+        except Exception:  # noqa: BLE001
+            continue
+    return []
+
+
 def register_events(
     conn,
     cfg: dict,
@@ -132,7 +151,12 @@ def register_events(
 
     if write_t2:
         try:
-            result["t2"] = feishu.sync_events(conn, cfg, to="t2")
+            # 只同步本轮传入事件，避免全局扫描把本库历史积压未同步事件冲刷进 T2
+            result["t2"] = feishu.sync_events(
+                conn, cfg, to="t2",
+                only_norm_keys=[ev["norm_key"] for ev in enriched if ev.get("norm_key")],
+                limit=max(len(enriched), 200),
+            )
         except Exception as e:  # noqa: BLE001
             errors.append(f"t2: {e}")
     if write_t3:
@@ -140,14 +164,15 @@ def register_events(
             today = _today_events(conn, day)
             if not today and enriched:
                 today = enriched
-            result["t3"] = feishu.replace_daily_t3(cfg, day, today, emap)
+            extra_items = load_count_diff_items(cfg, day)
+            result["t3"] = feishu.replace_daily_t3(cfg, day, today, emap, extra_items=extra_items)
         except Exception as e:  # noqa: BLE001
             errors.append(f"t3: {e}")
     if write_t1:
         try:
             result["t1"] = t1_mod.sync_t1(
                 conn, cfg, sources=sources_ok, dry_run=False,
-                baseline_cutoff=started or None,
+                baseline_cutoff=started or None, respect_primary=True,
             )
         except Exception as e:  # noqa: BLE001
             errors.append(f"t1: {e}")

@@ -127,6 +127,8 @@ def main():
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
+    ap.add_argument("--no-t3", action="store_true",
+                    help="只计算计数/快照 diff 并落本地 data/today_count_diff.json 与当日基线快照，不写飞书 T3（T3 由 registrar 唯一写入）")
     args = ap.parse_args()
     s = settings(args.config)
     IDENTITY = s["identity"]
@@ -141,6 +143,11 @@ def main():
     snaps = sorted(p for p in SNAP_DIR.glob("*.json") if p.stem < today)
     if not snaps:
         (SNAP_DIR / f"{today}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        if args.no_t3:
+            diff_file = Path(RAW).parent / "today_count_diff.json"
+            diff_file.parent.mkdir(parents=True, exist_ok=True)
+            diff_file.write_text(json.dumps({"day": today, "prev_snapshot": "", "items": []}, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
         print("baseline saved", today, "entities", len(cur))
         return
     prev = json.loads(snaps[-1].read_text(encoding="utf-8"))
@@ -217,6 +224,20 @@ def main():
                 "对我方影响": "主体资格变化，需核查债权追索/送达对象", "建议动作": "核实登记状态并评估追索方案",
                 "处置状态": ["待确认"], "备注": f"对比 {snaps[-1].stem}",
             })
+    if args.no_t3:
+        # 只导出计数/快照 diff 观测供 registrar 合并 T3，绝不直接写飞书 T3
+        flat_items = [ev for evs in per.values() for ev in evs]
+        (SNAP_DIR / f"{today}.json").write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        diff_file = Path(RAW).parent / "today_count_diff.json"
+        diff_file.parent.mkdir(parents=True, exist_ok=True)
+        diff_file.write_text(
+            json.dumps({"day": today, "prev_snapshot": snaps[-1].stem, "items": flat_items},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        print(f"count diff saved to {diff_file} items={len(flat_items)} (no T3 write; T3 owned by registrar)")
+        return
+
     # delete today's existing rows (idempotent rerun)
     ids_today = []
     try:

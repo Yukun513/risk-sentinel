@@ -197,7 +197,7 @@ def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict | 
         if ct == "status_change":
             factor, level = parse_factor("10"), "P0"
             sub_type = "存续状态变更"
-        elif ct in ("biz_change", "list_add", "stock_delta"):
+        elif ct in ("biz_change", "list_add", "stock_delta", "risk_intel"):
             factor = parse_factor(extra.get("factor_code") or nt)
             if not factor:
                 return None

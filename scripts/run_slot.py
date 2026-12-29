@@ -75,13 +75,17 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
     if slot == "session":
         return [("session", _py("check_sessions.py", *common))]
     if slot == "aiqicha":
-        # 走 MR 合入的 aiqicha_adapter：CDP Cookie + aqc_ssr 签名 + 浏览器搜索兜底；
-        # --no-t1 避免与单源绑定/T1 口径未定时抢先改 T1，事件与 T6 正常落库
-        return [("aiqicha", _cli(args, "run", "--sources", "aiqicha", "--feishu", "--no-t1"))]
+        # 凌晨槽位走主 Agent 生产流程 cli daily：registrar 统一写 T2/T3/T1/T6，但不发每日卡片（--no-card）。
+        # 每日唯一卡片由 08:30 diff-card 收口后统一发送，避免凌晨 00:35 提前发卡导致卡片重复/口径不全。
+        return [
+            ("aiqicha-daily", _cli(args, "daily", "--sources", "aiqicha", "--no-card")),
+        ]
     if slot == "pccz":
-        return [("pccz", _py("collect_official_details.py", "--source", "pccz", "--delay", "5", *common))]
+        # 改走 Collector(pccz_adapter) → registrar，不再由旧脚本直写 T2；凌晨不发卡
+        return [("pccz", _cli(args, "daily", "--sources", "pccz", "--no-card"))]
     if slot == "rmfygg":
-        return [("rmfygg", _py("collect_official_details.py", "--source", "rmfygg", "--delay", "8", *common))]
+        # 改走 Collector(rmfygg_adapter) → registrar，不再由旧脚本直写 T2；凌晨不发卡
+        return [("rmfygg", _cli(args, "daily", "--sources", "rmfygg", "--no-card"))]
     if slot == "tyc-counts":
         return [("tyc-counts", _py("collect_commercial.py", "--sites", "tyc", "--delay", "14", "--refresh", *common))]
     if slot == "tyc-basic":
@@ -98,12 +102,16 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
         return [("retry", _py("run_supplement.py", "--sources", "tyc_detail,tyc_basic,aiqicha_detail,rmfygg,pccz",
                               "--delay", "8", *common))]
     if slot == "diff-card":
+        # 08:30 收口：daily_diff 只算 diff 观测不写 T3（--no-t3）→ 核验 → 触发式补采（aiqicha_detail 带 --register 入表）
+        # → T1 严格按 routing.primary 收口 → registrar 唯一合并重建 T3（本地新事件+计数diff）→ 每日唯一一张卡片。
+        # 去掉 sync_t3_to_t2（T2 已由 registrar 写明细，避免再把公司级汇总行转回 T2 造成汇总/明细混杂）。
         return [
-            ("daily_diff", _py("daily_diff.py", *common)),
+            ("daily_diff", _py("daily_diff.py", "--no-t3", *common)),
             ("verify_daily", _py("verify_daily.py", "--sources", "tyc", *common)),
             ("supplement", _py("run_supplement.py", "--sources",
                                "tyc_detail,tyc_basic,aiqicha_detail,rmfygg,pccz", "--delay", "8", *common)),
-            ("sync_t3", _py("sync_t3_to_t2.py", *common)),
+            ("t1_primary", _py("sync_t1_auto.py", *common)),
+            ("register_t3", _py("register_daily_summary.py", *common)),
             ("daily_card", _py("daily_card.py", *common)),
         ]
     if slot == "report":

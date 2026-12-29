@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .tmp*
 config/runtime.json
+config/secrets.json
 config/feishu_base.json
 tests/fixtures/runtime_test.json
 data/*.db
@@ -37,3 +38,6 @@ data/verification_queue.json
 data/slot_run.log
 data/manual/
 data/locks/
+
+data/collect_handoff/
+data/last_*.json
