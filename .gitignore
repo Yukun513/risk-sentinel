@@ -29,3 +29,6 @@ reports/
 # --- 浏览器登录态与工作区私有数据（不入库）---
 chrome-profiles/
 .workbuddy/
+data/weekly/
+data/weekly_reports.json
+data/mr1_changes*.json

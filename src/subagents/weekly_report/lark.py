@@ -20,7 +20,7 @@ def exe_cmd() -> list[str]:
     return [shutil.which("lark-cli.cmd") or "lark-cli.cmd"]
 
 
-def run(args: list[str], cwd: str | Path | None = None, timeout: int = 300) -> dict:
+def run(args: list[str], cwd: str | Path | None = None, timeout: int = 300, require_ok: bool = True) -> dict:
     p = subprocess.run(
         [*exe_cmd(), *args],
         capture_output=True,
@@ -35,6 +35,6 @@ def run(args: list[str], cwd: str | Path | None = None, timeout: int = 300) -> d
         d = json.loads(out)
     except Exception as e:
         raise LarkError(f"lark-cli 返回非 JSON: {out[:300]} stderr={p.stderr[:300]}") from e
-    if not d.get("ok"):
+    if d.get("ok") is False or (require_ok and not d.get("ok")):
         raise LarkError(f"lark-cli 失败: {d.get('error')}")
     return d

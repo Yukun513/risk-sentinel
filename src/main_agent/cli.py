@@ -110,6 +110,27 @@ def cmd_sync_t1(args) -> int:
     return 0
 
 
+def cmd_weekly(args) -> int:
+    r = orchestrator.run_weekly(
+        week=args.week, start=args.start, end=args.end,
+        publish=args.publish, send=args.send, offline=args.offline,
+        cfg_path=args.config,
+    )
+    print(
+        f"weekly {r['period_key']} {r['start']}~{r['end']} entities={r['entities']} "
+        f"records={r['window_records']} events={r['events']} companies={r['companies']}"
+    )
+    print(f"report: {r['report_path']}")
+    print(f"charts: {r['chart_dashboard']} | {r['chart_panorama']}")
+    if r.get("published"):
+        print(f"feishu doc ({r.get('doc_action')}): {r.get('doc_url')}")
+        if r.get("message_id"):
+            print(f"message_id: {r['message_id']}")
+        if r.get("send_error"):
+            print(f"send_error: {r['send_error']}")
+    return 0
+
+
 def cmd_stats(args) -> int:
     cfg = load_config(args.config)
     conn = dbm.connect(cfg["db_path"])
@@ -162,6 +183,15 @@ def main() -> int:
 
     s = sub.add_parser("stats", help="show local stats")
     s.set_defaults(func=cmd_stats)
+
+    w = sub.add_parser("weekly", help="生成关联企业重大事项变化周报（子 Agent）")
+    w.add_argument("--week", default=None, help="ISO 周，如 2026-W52；不传则默认最近 7 天")
+    w.add_argument("--start", default=None, help="统计开始日期 YYYY-MM-DD")
+    w.add_argument("--end", default=None, help="统计结束日期 YYYY-MM-DD")
+    w.add_argument("--publish", action="store_true", help="创建/更新飞书周报文档")
+    w.add_argument("--send", action="store_true", help="发布后发送飞书链接消息（需同时 --publish）")
+    w.add_argument("--offline", action="store_true", help="使用本地缓存的 T1/T2 数据，不拉飞书")
+    w.set_defaults(func=cmd_weekly)
 
     args = p.parse_args()
     return args.func(args)

@@ -73,6 +73,7 @@ def fetch_table(cfg: dict, key: str, out_path: Path) -> list[dict]:
             "--overwrite",
         ],
         cwd=REPO_ROOT,
+        require_ok=False,
     )
     rows = []
     with out_path.open(encoding="utf-8") as f:
@@ -152,10 +153,19 @@ def sort_events(events: list[dict]) -> list[dict]:
     return sorted(events, key=lambda r: (date_of(r), as_text(r.get("企业名称")), as_text(r.get("案号/文号"))))
 
 
+def _amount_of(r: dict) -> float:
+    try:
+        return float(str(r.get("涉及金额")).replace(",", "")) if r.get("涉及金额") not in (None, "") else 0.0
+    except Exception:
+        return 0.0
+
+
 def company_sort_key(name: str, events: list[dict]) -> tuple:
     order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
-    lv = min((order.get(level_of(r), 9) for r in events if as_text(r.get("企业名称")) == name), default=9)
-    return (lv, -sum(1 for r in events if as_text(r.get("企业名称")) == name), name)
+    mine = [r for r in events if as_text(r.get("企业名称")) == name]
+    lv = min((order.get(level_of(r), 9) for r in mine), default=9)
+    amount = sum(_amount_of(r) for r in mine)
+    return (lv, -amount, -len(mine), name)
 
 
 def group_by_company(events: list[dict]) -> list[tuple[str, list[dict]]]:
