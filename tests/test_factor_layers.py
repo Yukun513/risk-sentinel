@@ -307,9 +307,9 @@ class TestPolicyClassification(unittest.TestCase):
     def test_kind_counts(self):
         self.assertEqual(len(policy.codes_by_kind(policy.KIND_SCALAR)), 8)
         self.assertEqual(len(policy.codes_by_kind(policy.KIND_ROSTER)), 2)
-        self.assertEqual(len(policy.codes_by_kind(policy.KIND_RECORDS)), 20)
+        self.assertEqual(len(policy.codes_by_kind(policy.KIND_RECORDS)), 19)
         self.assertEqual(len(policy.codes_by_kind(policy.KIND_SIGNAL)), 5)
-        self.assertEqual(len(policy.codes_by_kind(policy.KIND_COUNT)), 0)
+        self.assertEqual(len(policy.codes_by_kind(policy.KIND_COUNT)), 1)  # 13 行政处罚仅计数
 
     def test_scalar_and_roster_need_no_detail(self):
         """标量/名单型：前后值即完整信息，第二层不必外查。"""
@@ -700,6 +700,102 @@ class TestAqcItemMapping(unittest.TestCase):
         self.assertEqual(d["case_no"], "")
         self.assertEqual(d["court"], "")
 
+    def test_illegal_12_maps_reason_and_authority(self):
+        """12 严重违法失信：/detail/illegalAjax 字段 → 机关/列入日期/摘要。"""
+        item = {"enterDate": "2025-03-01", "enterReason": "被列入经营异常名录满3年未履行义务",
+                "authority": "某区市场监管局", "leaveDate": "", "leaveReason": "", "leaveAuthority": ""}
+        d = dl._map_aqc_item("12", item, "1")
+        self.assertEqual(d["court"], "某区市场监管局")
+        self.assertEqual(d["publish_date"], "2025-03-01")
+        self.assertIn("满3年", d["summary"])
+
+    def test_overdue_tax_14_amount_numeric(self):
+        """14 欠税公告：纯数字串欠税余额也要落到 amount，不能丢成 None。"""
+        item = {"taxpayerNum": "91510100XXX", "taxType": "增值税", "overdueAmount": "12345.67",
+                "taxBureau": "国家税务总局某区税务局", "date": "2026-11-01"}
+        d = dl._map_aqc_item("14", item, "1")
+        self.assertEqual(d["amount"], 12345.67)
+        self.assertEqual(d["case_no"], "91510100XXX")
+        self.assertEqual(d["court"], "国家税务总局某区税务局")
+
+    def test_xunjian_16_doublecheck_result(self):
+        """16 抽查检查：双随机抽检补抓后的检查结果进摘要，详情页链接作原链。"""
+        item = {"dataId": "dc1", "insDate": "2019-11-12",
+                "insauth": "天府新区成都管委会城市市场监督管理局",
+                "detailUrl": "/c/doublecheckupdetail?pid=1&dataId=dc1",
+                "inspectionResult": "通过登记的住所(经营场所)无法联系"}
+        d = dl._map_aqc_item("16", item, "1")
+        self.assertEqual(d["publish_date"], "2019-11-12")
+        self.assertEqual(d["court"], "天府新区成都管委会城市市场监督管理局")
+        self.assertIn("无法联系", d["summary"])
+        self.assertTrue(d["source_url"].startswith("https://aiqicha.baidu.com/c/doublecheckupdetail"))
+
+
+class TestAqcNewFactorAdapter(unittest.TestCase):
+    """爱企查新增 4 因子（12/13/14/16）的适配器契约，不联网也能验证。"""
+
+    def test_new_paths_registered(self):
+        from src.subagents.collector import aiqicha_adapter as aqc
+        paths = {c: p for c, _, p in aqc.STOCK_LIST_SPECS}
+        self.assertEqual(paths["12"], ("/detail/illegalAjax",))
+        self.assertEqual(paths["14"], ("/c/overduetaxsAjax",))
+        self.assertEqual(paths["16"], ("/c/randominspectionAjax", "/c/doublecheckupAjax"))
+        self.assertEqual(set(dl._AQC_PATHS), set(paths))
+        self.assertEqual({c for c, _, _ in aqc.COUNT_ONLY_SPECS}, {"13"})
+        self.assertNotIn("13", dl._AQC_PATHS)
+
+    def test_item_summary_and_event_fields_xunjian(self):
+        from src.subagents.collector import aiqicha_adapter as aqc
+        it = {"inspectionDate": "2018-06-04", "inspectionAuthority": "西安市住房保障和房屋管理局",
+              "inspectionResult": "未发现问题"}
+        self.assertIn("未发现问题", aqc._item_summary("16", it))
+        occ, cno, court, txt = aqc._detail_event_fields("16", it, "2026-12-30")
+        self.assertEqual(occ, "2018-06-04")
+        self.assertEqual(cno, "")
+        self.assertEqual(court, "西安市住房保障和房屋管理局")
+        self.assertIn("未发现问题", txt)
+
+    def test_item_summary_illegal_and_overdue(self):
+        from src.subagents.collector import aiqicha_adapter as aqc
+        s12 = aqc._item_summary("12", {"enterReason": "未按规定期限公示年度报告",
+                                        "authority": "某局", "enterDate": "2024-01-02"})
+        self.assertIn("未按规定期限公示年度报告", s12)
+        s14 = aqc._item_summary("14", {"taxType": "增值税", "overdueAmount": "100",
+                                        "taxBureau": "某税务局", "date": "2026-11-01"})
+        self.assertIn("增值税", s14)
+        self.assertIn("100", s14)
+
+    def test_doublecheck_detail_result_parsed(self):
+        """双随机抽检详情页内嵌 JSON 解析：未发现问题与异常项要分开给出。"""
+        from src.subagents.collector import aiqicha_adapter as aqc
+
+        class _Resp:
+            text = ('{"insDate":"2019-11-12","details":['
+                    '{"raninsItemName":"登记事项检查","seqno":1,'
+                    '"raninsCheckResName":"发现问题待后续处理"},'
+                    '{"raninsItemName":"公示信息检查","seqno":2,'
+                    '"raninsCheckResName":"未发现问题"}]}')
+
+        class _Sess:
+            def get(self, *a, **k):
+                return _Resp()
+
+        res = aqc.fetch_doublecheck_result(_Sess(), "1", "/c/doublecheckupdetail?pid=1&dataId=x")
+        self.assertEqual(res["inspectionResult"], "发现问题待后续处理；未发现问题")
+        self.assertIn("登记事项检查:发现问题待后续处理", res["inspectionAbnormal"])
+
+    def test_doublecheck_detail_failure_stays_empty(self):
+        """详情页抓取失败时结果留空，绝不默认填「未发现问题」。"""
+        from src.subagents.collector import aiqicha_adapter as aqc
+
+        class _Sess:
+            def get(self, *a, **k):
+                raise RuntimeError("timeout")
+
+        res = aqc.fetch_doublecheck_result(_Sess(), "1", "/c/doublecheckupdetail?pid=1&dataId=x")
+        self.assertEqual(res["inspectionResult"], "")
+        self.assertEqual(res["inspectionAbnormal"], "")
+
 
 class TestContractWithRegistrar(unittest.TestCase):
     """与登记侧（朱紫怡）的字段契约：分工文档要求的列必须齐全且可空可读。"""
@@ -1017,16 +1113,39 @@ class TestSourcePriority(unittest.TestCase):
         self.assertEqual(row["caliber"], "公告口径近似")
 
     def test_factor16_no_xunjia_mismatch(self):
-        """16 抽查检查不得再映射到天眼查「询价评估」表（2026-12-30 撤错配）。"""
+        """16 抽查检查不得映射到天眼查「询价评估」表，现改由爱企查免费接口供给。"""
         from src.subagents.collector import factor_policy as policy
         from src.subagents.collector import tyc_adapter
         self.assertNotIn("16", tyc_adapter.SUPPORTED_FACTORS)
-        self.assertIn("16", tyc_adapter.UNSUPPORTED_FACTORS)
-        self.assertIn("16", policy.TYC_NO_PARSER)
-        self.assertNotIn("16", policy._WIRED)
-        self.assertEqual(policy.source_chain("16"), ())
+        self.assertNotIn("16", policy.TYC_NO_PARSER)
+        self.assertTrue(policy.is_wired("16"))
+        self.assertTrue(policy.needs_external_fetch("16"))
+        self.assertEqual(policy.source_chain("16"), ("aiqicha_detail",))
         for types in tyc_adapter.SUPPORTED_FACTORS.values():
             self.assertNotIn("询价评估", types)
+
+    def test_aiqicha_supplemented_factors_wired(self):
+        """12/13/14/16 由爱企查免费接口补齐：12/14/16 有计数有明细，13 仅计数。"""
+        from src.subagents.collector import tyc_adapter
+        for code in ("12", "14", "16"):
+            self.assertTrue(policy.is_wired(code), code)
+            self.assertTrue(policy.has_source(code), code)
+            self.assertTrue(policy.needs_external_fetch(code), code)
+            self.assertEqual(policy.detail_kind(code), policy.KIND_RECORDS, code)
+            self.assertNotIn(code, policy.TYC_NO_PARSER)
+        self.assertEqual(policy.source_chain("12"), ("aiqicha_detail", "tyc"))
+        self.assertEqual(policy.source_chain("14"), ("aiqicha_detail", "tyc"))
+        # 13：计数进 T1，明细被配额墙拦截 → 仅计数型，第二层转人工不空跑
+        self.assertTrue(policy.is_wired("13"))
+        self.assertTrue(policy.has_source("13"))
+        self.assertTrue(policy.is_count_only("13"))
+        self.assertFalse(policy.needs_external_fetch("13"))
+        self.assertEqual(policy.detail_source_of("13"), "")
+        self.assertEqual(policy.source_chain("13"), ())
+        # 12/14 的天眼查回退仍保留，故 tyc 解析器照旧支持
+        self.assertIn("12", tyc_adapter.SUPPORTED_FACTORS)
+        self.assertIn("14", tyc_adapter.SUPPORTED_FACTORS)
+        self.assertNotIn("13", tyc_adapter.SUPPORTED_FACTORS)
 
 
 if __name__ == "__main__":

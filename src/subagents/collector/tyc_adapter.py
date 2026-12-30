@@ -58,7 +58,10 @@ SUPPORTED_FACTORS: dict[str, tuple[str, ...]] = {
     # 先登记为「通道可用、解析未覆盖」，不参与声明支持。
 }
 # 明确不支持的（按老大决策填「无明细」，不在此处强行凑数）：
-UNSUPPORTED_FACTORS = ("13", "15", "16", "29", "30", "31")  # 16：曾错配询价评估表，2026-12-30 撤映射
+# 13 虽在天眼查有页面但无解析分支，且爱企查明细被配额墙拦，两层都取不到明细；
+# 16 曾错配询价评估表（2026-12-30 撤映射），现由爱企查 /c/randominspectionAjax +
+# /c/doublecheckupAjax 供给，不再走天眼查。
+UNSUPPORTED_FACTORS = ("13", "15", "29", "30", "31")
 
 DEFAULT_CDP = "http://127.0.0.1:9222"
 CHANNEL = "tyc"

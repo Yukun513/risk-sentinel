@@ -13,6 +13,10 @@
   T1 侧另按归一化案号跨源去重，避免与 rmfygg 同一案件重复加数）。
   注：17/18 的爱企查 total 虽同步落 aqc_factor_base 备查，但因不在 STOCK_FACTOR_CODES 中，不会触发 max 覆盖。
 - 32 对外投资：basicAllData 的 investRecordData.total 写入存量计数表供 T1 更新。
+- 12 严重违法失信（/detail/illegalAjax）、14 欠税公告（/c/overduetaxsAjax）、
+  16 抽查检查（/c/randominspectionAjax + /c/doublecheckupAjax，双随机检查结果抓
+  /c/doublecheckupdetail 详情页内嵌 JSON）、13 行政处罚（/details/penaltiesAjax
+  仅 tabs 条数，明细被 limitForward 配额墙拦截）：2026-12-30 新增，均免签名头。
 
 重要防假数据与防串主体规则：
 1. /detail/*Ajax 必须带 aqc_ssr = base64(毫秒时间戳 + 'cal110' + UA)、Zx-Open-Url、Referer，
@@ -28,6 +32,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -90,14 +95,27 @@ CREATE TABLE IF NOT EXISTS aqc_intel_state (
 );
 """
 
-# 列表型明细规格：(factor_code, label, endpoint)；11/24/28 属 STOCK_FACTOR_CODES 存量因子，
-# 17/18 为非存量因子（仅首扫建基线 + 后续新增明细累加，不用 total 覆盖 T1）。
+# 列表型明细规格：(factor_code, label, 接口路径元组)；一条 spec 可聚合多个接口（16 抽查检查+双随机）。
+# 11/24/28 属存量因子；17/18 及 12/14/16 亦写 aqc_factor_base 计数，但 T1 侧按因子语义消费。
+# 注：2026-12-30 实测这些 /details 与 /c、/detail 接口免签名头均返回真实数据；
+#     路径前缀因接口而异（/details/、/c/、/detail/），故直接登记完整路径。
 STOCK_LIST_SPECS = [
-    ("11", "经营异常", "abnormalAjax"),
-    ("24", "股权冻结", "stockFreezeAjax"),
-    ("28", "股权出质", "equityPledgeAjax"),
-    ("17", "立案信息", "filinginfoAjax"),
-    ("18", "开庭公告", "opennoticeAjax"),
+    ("11", "经营异常", ("/details/abnormalAjax",)),
+    ("24", "股权冻结", ("/details/stockFreezeAjax",)),
+    ("28", "股权出质", ("/details/equityPledgeAjax",)),
+    ("17", "立案信息", ("/details/filinginfoAjax",)),
+    ("18", "开庭公告", ("/details/opennoticeAjax",)),
+    ("12", "严重违法失信", ("/detail/illegalAjax",)),
+    ("14", "欠税公告", ("/c/overduetaxsAjax",)),
+    # 16 抽查检查 = 抽查检查（/c/randominspectionAjax，自带检查结果）
+    #             + 双随机抽检（/c/doublecheckupAjax，检查结果在详情页 /c/doublecheckupdetail）
+    ("16", "抽查检查", ("/c/randominspectionAjax", "/c/doublecheckupAjax")),
+]
+
+# 仅计数型规格：(factor_code, label, 接口路径)。接口只返回 tabs 条数，明细被
+# limitForward 配额墙拦截（loginUser 免费账号 remainCount=0），故只回写计数，不产明细。
+COUNT_ONLY_SPECS = [
+    ("13", "行政处罚", "/details/penaltiesAjax"),
 ]
 
 BIZ_DIFF_SPECS = [
@@ -427,6 +445,63 @@ def fetch_module_pages(sess, pid: str, path: str, need_sign: bool = True, max_pa
     return items
 
 
+_DC_DETAILS_RE = re.compile(r'"details"\s*:\s*(\[.*?\])', re.S)
+
+
+def fetch_doublecheck_result(sess, pid: str, detail_url: str) -> dict:
+    """双随机抽检的检查结果只在详情页 HTML 内嵌 JSON 里，按 details 聚合。
+
+    返回 {"inspectionResult": 去重后的结果串, "inspectionAbnormal": 异常项明细}；
+    请求失败或解析不到时返回空串（留空不猜，不填默认「未发现问题」）。
+    """
+    out = {"inspectionResult": "", "inspectionAbnormal": ""}
+    if not detail_url:
+        return out
+    url = detail_url if detail_url.startswith("http") else f"{SITE}{detail_url}"
+    try:
+        r = sess.get(url, headers={"Referer": f"{SITE}/company_detail_{pid}"}, timeout=25)
+        m = _DC_DETAILS_RE.search(r.text or "")
+        if not m:
+            return out
+        details = json.loads(m.group(1))
+    except Exception:  # noqa: BLE001
+        return out
+    results: list[str] = []
+    abnormal: list[str] = []
+    for d in (details if isinstance(details, list) else []):
+        if not isinstance(d, dict):
+            continue
+        res = _clean_val(d.get("raninsCheckResName"))
+        item_name = _clean_val(d.get("raninsItemName"))
+        if res and res not in results:
+            results.append(res)
+        if res and res != "未发现问题":
+            abnormal.append(f"{item_name}:{res}" if item_name else res)
+    out["inspectionResult"] = "；".join(results)
+    out["inspectionAbnormal"] = "；".join(dict.fromkeys(abnormal))
+    return out
+
+
+def inflate_xunjian_items(sess, pid: str, code: str, items: list[dict]) -> list[dict]:
+    """16 抽查检查：双随机抽检列表项不含检查结果，逐条抓详情页补 inspectionResult。
+
+    抽查检查（randominspection）项自带 inspectionResult，无需补抓。
+    """
+    if code != "16":
+        return items
+    out: list[dict] = []
+    for it in items:
+        it = dict(it)
+        if not _clean_val(it.get("inspectionResult")) and it.get("detailUrl"):
+            res = fetch_doublecheck_result(sess, pid, str(it["detailUrl"]))
+            if res["inspectionResult"]:
+                it["inspectionResult"] = res["inspectionResult"]
+            if res["inspectionAbnormal"]:
+                it["inspectionAbnormal"] = res["inspectionAbnormal"]
+        out.append(it)
+    return out
+
+
 def _prev_snapshot(conn, name: str) -> dict | None:
     if conn is None:
         return None
@@ -567,6 +642,26 @@ def _item_summary(code: str, item: dict) -> str:
         parts = [_clean_val(item.get("caseNo")), _clean_val(item.get("court")),
                  _clean_val(item.get("hearingDate")), _clean_val(item.get("caseReason"))]
         return " ".join(p for p in parts if p)[:120]
+    if code == "12":
+        parts = [
+            _clean_val(item.get("enterReason")), _clean_val(item.get("authority")),
+            _clean_val(item.get("enterDate")),
+            (f"移出:{_clean_val(item.get('leaveDate'))}" if _clean_val(item.get("leaveDate")) else ""),
+        ]
+        return " ".join(p for p in parts if p)[:120]
+    if code == "14":
+        parts = [
+            _clean_val(item.get("taxType")), _clean_val(item.get("overdueAmount")),
+            _clean_val(item.get("taxBureau")), _clean_val(item.get("date")),
+        ]
+        return " ".join(p for p in parts if p)[:120]
+    if code == "16":
+        parts = [
+            _clean_val(item.get("inspectionDate") or item.get("insDate")),
+            _clean_val(item.get("inspectionAuthority") or item.get("insauth")),
+            _clean_val(item.get("inspectionResult")),
+        ]
+        return " ".join(p for p in parts if p)[:120]
     return " ".join(str(v) for v in list(item.values())[:6] if isinstance(v, (str, int)) and len(str(v)) < 60)[:120]
 
 
@@ -586,6 +681,25 @@ def _detail_event_fields(code: str, item: dict | None, day: str) -> tuple[str, s
         occur = hd[:10] or day
         detail_txt = " ".join(x for x in (hd, case_no, court) if x) or "新增开庭"
         return occur, case_no, court, detail_txt
+    if code == "12":
+        auth = _clean_val(item.get("authority"))
+        reason = _clean_val(item.get("enterReason"))
+        occur = _clean_val(item.get("enterDate"))[:10] or day
+        detail_txt = " ".join(x for x in (reason, auth) if x) or "新增严重违法失信"
+        return occur, "", auth, detail_txt
+    if code == "14":
+        auth = _clean_val(item.get("taxBureau"))
+        txt = " ".join(x for x in (
+            _clean_val(item.get("taxType")), _clean_val(item.get("overdueAmount")), auth) if x)
+        occur = _clean_val(item.get("date"))[:10] or day
+        return occur, "", auth, txt or "新增欠税公告"
+    if code == "16":
+        auth = _clean_val(item.get("inspectionAuthority") or item.get("insauth"))
+        date = _clean_val(item.get("inspectionDate") or item.get("insDate"))
+        res = _clean_val(item.get("inspectionResult"))
+        occur = date[:10] or day
+        detail_txt = " ".join(x for x in (date, auth, res) if x) or "新增抽查检查"
+        return occur, "", auth, detail_txt
     return day, "", "", ""
 
 
@@ -775,18 +889,25 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
 
         _save_biz_snapshot(conn, name, pid, prof, day_ts)
 
-        # ---- 11/24/28 明细接口 + 存量计数 ----
-        for code, label, ep in STOCK_LIST_SPECS:
+        # ---- 11/24/28/17/18/12/14/16 明细接口 + 存量计数 ----
+        for code, label, paths in STOCK_LIST_SPECS:
             try:
                 _nap()
-                lst_d = _fetch_compdata(sess, f"/details/{ep}", pid, params={"page": 1}, need_sign=False)
-                data_d = lst_d["data"] if isinstance(lst_d["data"], dict) else {}
-                total = int(data_d.get("total") or 0)
-                page_items = [x for x in (data_d.get("list") or []) if isinstance(x, dict)]
-                if len(page_items) < min(total, 50):
-                    full_items = fetch_module_pages(sess, pid, f"/details/{ep}", need_sign=False, max_pages=5)
-                    if full_items:
-                        page_items = full_items
+                page_items = []
+                total = 0
+                for path in paths:
+                    lst_d = _fetch_compdata(sess, path, pid, params={"page": 1}, need_sign=False)
+                    data_d = lst_d["data"] if isinstance(lst_d["data"], dict) else {}
+                    t = int(data_d.get("total") or 0)
+                    total += t
+                    its = [x for x in (data_d.get("list") or []) if isinstance(x, dict)]
+                    if len(its) < min(t, 50):
+                        full_items = fetch_module_pages(sess, pid, path, need_sign=False, max_pages=5)
+                        if full_items:
+                            its = full_items
+                    if code == "16":
+                        its = inflate_xunjian_items(sess, pid, code, its)
+                    page_items.extend(its)
             except Exception as e:  # noqa: BLE001
                 ent_sub_errs.append(f"L{code}接口异常:{str(e)[:40]}")
                 continue
@@ -816,7 +937,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                     for k in new_keys[:20]:
                         s = cur_keys[k]
                         occur_d, cno, court_s, detail_txt = _detail_event_fields(code, item_by_key.get(k), day)
-                        if code in ("17", "18"):
+                        if code in ("17", "18", "12", "14", "16"):
                             title_s = f"{label}：{detail_txt}｜{name}"
                         else:
                             title_s = f"{label}新增：{s}｜{name}"
@@ -865,6 +986,28 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                          stock_total=excluded.stock_total, updated_at=excluded.updated_at""",
                     (name, code, total, day_ts),
                 )
+
+        # ---- 13 行政处罚：仅 tabs 计数（明细被 limitForward 配额墙拦截，不产明细/事件） ----
+        for code, label, path in COUNT_ONLY_SPECS:
+            try:
+                _nap()
+                cd = _fetch_compdata(sess, path, pid, params={"page": 1}, need_sign=False)
+                cdata = cd["data"] if isinstance(cd["data"], dict) else {}
+                tabs = [t for t in (cdata.get("tabs") or []) if isinstance(t, dict)]
+                if tabs:
+                    total = sum(int(t.get("count") or 0) for t in tabs)
+                else:
+                    total = int(cdata.get("total") or 0)
+                if conn is not None:
+                    conn.execute(
+                        """INSERT INTO aqc_factor_base(entity_name, factor_code, stock_total, updated_at)
+                           VALUES(?,?,?,?)
+                           ON CONFLICT(entity_name, factor_code) DO UPDATE SET
+                             stock_total=excluded.stock_total, updated_at=excluded.updated_at""",
+                        (name, code, total, day_ts),
+                    )
+            except Exception as e:  # noqa: BLE001
+                ent_sub_errs.append(f"L{code}接口异常:{str(e)[:40]}")
 
         # ---- selfIntelData 风险变更动态：新增 20 被执行 / 22 限高 / 23 终本 / 27 破产(及26申请) ----
         # 首扫只建基线（写 aqc_factor_items + aqc_intel_state），不产历史事件；后续只对新出现的 date+content 产事件。
