@@ -154,7 +154,8 @@ SELECT
   -- 口径标记：20/25 来自 rmfygg 属公告口径近似，登记侧据此降档
   CASE
     WHEN d.source = 'rmfygg' AND d.factor_code IN ('20','25') THEN '公告口径近似'
-    WHEN d.source IN ('rmfygg','pccz') THEN '官方源'
+    WHEN d.factor_code = '34' AND d.source = 'shcpe' THEN '官方名单（未披露口径）'
+    WHEN d.source IN ('rmfygg','pccz','shcpe') THEN '官方源'
     ELSE '商业源'
   END                      AS caliber
 FROM factor_detail d;
@@ -308,6 +309,39 @@ CREATE TABLE IF NOT EXISTS aqc_factor_base (
   stock_total INTEGER DEFAULT 0,
   updated_at TEXT,
   PRIMARY KEY(entity_name, factor_code)
+);
+-- 票交所《信用信息未披露名单》（因子 34，月频官方名单）落库结构：
+--   shcpe_issue      期次元信息（一期一行）
+--   shcpe_list_raw   当期全量名单（约 3400 行，按 USCC 匹配）
+--   shcpe_entity_hit 主体命中行（只存命中，未命中即 0）
+CREATE TABLE IF NOT EXISTS shcpe_issue (
+  issue TEXT PRIMARY KEY,
+  article_id TEXT DEFAULT '',
+  title TEXT DEFAULT '',
+  publish_date TEXT DEFAULT '',
+  total_rows INTEGER DEFAULT 0,
+  source_url TEXT DEFAULT '',
+  matched INTEGER DEFAULT 0,      -- 1=已完成主体匹配（0 时快照层不得把「未命中」当 0 写）
+  fetched_at TEXT
+);
+CREATE TABLE IF NOT EXISTS shcpe_list_raw (
+  issue TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  entity_name TEXT DEFAULT '',
+  credit_code TEXT NOT NULL,
+  PRIMARY KEY(issue, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_shcpe_raw_uscc
+  ON shcpe_list_raw(credit_code, issue);
+CREATE TABLE IF NOT EXISTS shcpe_entity_hit (
+  entity_name TEXT NOT NULL,
+  credit_code TEXT DEFAULT '',
+  issue TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  list_name TEXT DEFAULT '',
+  list_uscc TEXT DEFAULT '',
+  fetched_at TEXT,
+  PRIMARY KEY(entity_name, issue, seq)
 );
 """
 

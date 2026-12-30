@@ -32,6 +32,7 @@ SOURCE_LABEL = {
     "auction": "司法拍卖平台",
     "pccz": "破产重整案件信息网",
     "rmfygg": "人民法院公告网",
+    "shcpe": "上海票据交易所",
     "aiqicha": "爱企查",
 }
 
@@ -41,6 +42,7 @@ SOURCE_TIER = {
     "auction": "L1 官方",
     "pccz": "L1 官方",
     "rmfygg": "L1 官方",
+    "shcpe": "L1 官方",
     "aiqicha": "L2 商业推导",
 }
 
@@ -224,6 +226,12 @@ def build_event(item: RawItem, entity: dict, cfg: dict | None = None) -> dict | 
                     "非执行信息公开网被执行人全量明细，与天眼查计数存在重叠/口径差")
         else:
             note = "口径说明：来源人民法院公告网公告，非对应因子官方全量明细，与天眼查计数/明细可能存在重叠"
+        extra = {**extra, "caliber_note": note}
+    elif item.source == "shcpe":
+        note = ("口径说明：来源上海票据交易所《信用信息未披露名单》（月频发布，官方名单），"
+                "对象为当月有承兑业务/逾期/月末承兑余额但未在规定期限完整披露信用信息的承兑人；"
+                "原「承兑人逾期名单」「持续逾期名单」已于 2026-02 起停发，"
+                "本名单不等同于旧「持续逾期」口径，亦无逾期票据金额/持续天数")
         extra = {**extra, "caliber_note": note}
 
     norm_key = f"{entity['name']}|{item.source}|{item.source_id}"

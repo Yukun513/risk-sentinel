@@ -101,6 +101,10 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
     if slot == "retry":
         return [("retry", _py("run_supplement.py", "--sources", "tyc_detail,tyc_basic,aiqicha_detail,rmfygg,pccz",
                               "--delay", "8", *common))]
+    if slot == "shcpe":
+        # 月频：票交所《信用信息未披露名单》整份下载 + 主体匹配（因子 34）。
+        # 幂等，可高频调用；建议每月 12–16 日之间跑一次（名单通常 10 日后发布）。
+        return [("shcpe", _py("collect_shcpe.py", *common))]
     if slot == "diff-card":
         # 08:30 收口：daily_diff 只算 diff 观测不写 T3（--no-t3）→ 核验 → 触发式补采（aiqicha_detail 带 --register 入表）
         # → T1 严格按 routing.primary 收口 → registrar 唯一合并重建 T3（本地新事件+计数diff）→ 每日唯一一张卡片。
