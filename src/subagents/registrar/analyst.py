@@ -16,13 +16,35 @@ from ..normalizer.factors import default_impact_action, parse_factor
 VALID_LEVELS = ("P0", "P1", "P2", "P3")
 
 
+def _join(v) -> str:
+    if isinstance(v, list):
+        return "、".join(str(x) for x in v if x not in (None, ""))
+    return "" if v is None else str(v)
+
+
 def rule_based(ev: dict) -> dict:
     sub = ev.get("subcategory") or ""
     f = parse_factor(sub)
     title = (ev.get("title") or "").strip()
     if f is not None:
         impact, action = default_impact_action(f.code)
-        summary = title or f.short
+        extra = ((ev.get("detail") or {}).get("extra") or {}) if isinstance(ev.get("detail"), dict) else {}
+        plaintiff = extra.get("plaintiff") or extra.get("applicant") or _join(extra.get("applicants"))
+        defendant = extra.get("defendant") or extra.get("respondent") or _join(extra.get("respondents"))
+        target = extra.get("execution_target") or extra.get("target_amount") or ""
+        parts = [f.short]
+        if plaintiff:
+            parts.append(f"原告/申请人：{plaintiff}")
+        if defendant:
+            parts.append(f"被告/被申请人：{defendant}")
+        if target:
+            parts.append(f"执行标的：{target}")
+        if ev.get("case_no"):
+            parts.append(f"案号：{ev['case_no']}")
+        if ev.get("court"):
+            parts.append(f"法院：{ev['court']}")
+        # 有结构化当事人/标的时优先输出结构化摘要；否则保留原始标题
+        summary = "；".join(parts) if (plaintiff or defendant or target) else (title or f.short)
         if len(summary) > 180:
             summary = summary[:180] + "…"
         return {"summary": summary, "impact": impact, "action": action, "factor_code": f.code,

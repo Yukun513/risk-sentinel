@@ -56,6 +56,18 @@ def lark(*args):
     return d
 
 
+def source_for(rec, lid):
+    for src in ("tyc", "qixin", "qcc"):
+        v = ((rec.get(src) or {}).get("counts") or {}).get(lid)
+        if v is not None:
+            return src
+    det = rec.get("aiqicha_details") or {}
+    ep = {"L11": "abnormalAjax", "L24": "stockFreezeAjax", "L28": "equityPledgeAjax"}.get(lid)
+    if ep and (det.get(ep) or {}).get("total") is not None:
+        return "aiqicha"
+    return ""
+
+
 def count_for(rec, lid):
     for src in ("tyc", "qixin", "qcc"):
         v = ((rec.get(src) or {}).get("counts") or {}).get(lid)
@@ -66,6 +78,16 @@ def count_for(rec, lid):
     if ep:
         return int((det.get(ep) or {}).get("total") or 0)
     return 0
+
+
+def link_for(rec, lid):
+    src = source_for(rec, lid)
+    if not src:
+        return ""
+    if src == "aiqicha":
+        pid = (rec.get("aiqicha") or {}).get("pid")
+        return f"https://aiqicha.baidu.com/company_detail_{pid}" if pid else "https://aiqicha.baidu.com/"
+    return (rec.get(src) or {}).get("url") or ""
 
 
 def _norm_name(x):
@@ -170,7 +192,8 @@ def main():
                     "事件摘要": f"{NAME[lid]} 新增 {new - old} 条（{old} → {new}）",
                     "变动前": str(old), "变动后": str(new), "严重度": [severity_for(lid)],
                     "对我方影响": "待补我方关系后判断", "建议动作": "核实明细并评估对我方债权/担保/项目的影响",
-                    "处置状态": ["待确认"], "备注": f"计数对比 {snaps[-1].stem}",
+                    "处置状态": ["待确认"], "备注": f"计数对比 {snaps[-1].stem}（计数变动，明细待补）",
+                    "原文链接": link_for(raw.get(name) or {}, lid),
                 })
         psh = p.get("shareholders") or {}
         csh = c.get("shareholders") or {}

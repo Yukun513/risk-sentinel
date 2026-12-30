@@ -49,9 +49,9 @@ class TestWeights(unittest.TestCase):
 
 
 class TestConfidenceAndFields(unittest.TestCase):
-    def _ev(self, source="rmfygg", extra=None):
+    def _ev(self, source="rmfygg", extra=None, source_id="x1"):
         return build_event(RawItem(
-            source=source, source_id="x1", title="开庭公告｜朗基地产集团有限公司｜（2026）川01民初1号",
+            source=source, source_id=source_id, title="开庭公告｜朗基地产集团有限公司｜（2026）川01民初1号",
             occur_date="2026-12-29", case_no="（2026）川01民初1号", court="某法院",
             extra=extra or {"announcement_type": "开庭传票", "group": "litigation"},
         ), ENT)
@@ -105,6 +105,24 @@ class TestConfidenceAndFields(unittest.TestCase):
         self.assertEqual(rows[0]["执行标的"], "100 万元")
         self.assertEqual(rows[0]["法院/机关"], "某法院、另一法院")
         self.assertIn("置信度", rows[0])
+
+    def test_daily_t3_filters_backfill_and_keeps_event_date(self):
+        old = self._ev(source="rmfygg", extra={"announcement_type": "裁判文书", "group": "litigation"})
+        old["occur_date"] = "2025-04-10"
+        new = self._ev(source_id="new1", extra={"announcement_type": "开庭传票", "group": "litigation"})
+        new["occur_date"] = "2026-12-29"
+        fresh = registrar_agent._fresh_for_daily([old, new], "2026-12-30", 7)
+        self.assertEqual([e["detail"]["source_id"] for e in fresh], ["new1"])
+        row = feishu.event_to_t3(new, ENT)
+        self.assertIn("事件日期", row)
+
+    def test_count_diff_t3_row_carries_source_link(self):
+        rec = feishu._extra_item_to_t3_rec({
+            "企业名称": ENT["name"], "事件二级": "20 被执行人", "事件摘要": "新增 1 条",
+            "原文链接": "https://tianyancha.com/company/1",
+        }, "2026-12-30")
+        self.assertEqual(rec["原文链接"], "https://tianyancha.com/company/1")
+        self.assertIn("事件日期", rec)
 
     def test_daily_t3_rows_carry_fields(self):
         ev = registrar_agent.enrich_event(self._ev(extra={"announcement_type": "执行文书", "group": "litigation",

@@ -45,7 +45,7 @@ T2_FIELDS = {
 }
 T3_FIELDS = {
     "日期", "新增日期", "今日状态", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
-    "变动前", "变动后", "严重度", "法院/机关", "原告/申请人", "被告/被申请人", "执行标的", "置信度",
+    "事件日期", "变动前", "变动后", "严重度", "法院/机关", "原告/申请人", "被告/被申请人", "执行标的", "置信度",
     "对我方影响", "建议动作", "处置状态", "备注", "原文链接",
 }
 T6_FIELDS = {
@@ -281,6 +281,7 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
     cat, sub = _canonical_factor_labels(ev)
     rec = {
         "日期": _dt(now_iso()),
+        "事件日期": _dt(ev.get("occur_date") or ""),
         "企业名称": ev["entity_name"],
         "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
         "事件一级": _t3_category(cat),
@@ -373,6 +374,8 @@ def _extra_item_to_t3_rec(it: dict, day: str) -> dict | None:
         "建议动作": str(it.get("建议动作") or "")[:400],
         "处置状态": "待确认",
         "备注": str(it.get("备注") or "主源计数diff"),
+        "原文链接": str(it.get("原文链接") or ""),
+        "事件日期": f"{day} 00:00",
         "今日状态": ["有新增"],
     }
     return _clean(rec, T3_FIELDS | {"今日状态"})
@@ -436,11 +439,13 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
             "事件二级": f"当日多项新增（{len(recs)}项）",
             "事件摘要": "；".join(f"{i + 1}) {s}" for i, s in enumerate(summaries))[:900],
             "严重度": sevs[0] if sevs else "P2",
+            "事件日期": next((_t(r, "事件日期") for r in recs if _t(r, "事件日期")), ""),
             "法院/机关": _merged("法院/机关"),
             "原告/申请人": _merged("原告/申请人"),
             "被告/被申请人": _merged("被告/被申请人"),
             "执行标的": _merged("执行标的"),
             "置信度": max(confs) if confs else "",
+            "原文链接": _merged("原文链接", "；"),
             "对我方影响": "；".join(impacts)[:400], "建议动作": "；".join(actions)[:400],
             "处置状态": "待确认", "备注": f"registrar 统一合并：当日新增 {len(recs)} 项（公司级汇总）",
         }, T3_FIELDS))

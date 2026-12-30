@@ -62,5 +62,6 @@
     "report_chat_id": ""
   },
   "routing": {},
-  "factor_weights_path": "config/factor_weights.json"
+  "factor_weights_path": "config/factor_weights.json",
+  "t3_max_age_days": 7
 }

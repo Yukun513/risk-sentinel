@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 from typing import Any
 
 from src.common import db as dbm
@@ -72,6 +73,20 @@ def _persist(conn, ev: dict) -> bool:
         except Exception:  # noqa: BLE001
             pass
     return inserted
+
+
+def _fresh_for_daily(events: list[dict], day: str, max_age_days: int = 7) -> list[dict]:
+    """只保留适合进入“每日新增”的事件：有事件日期的，保留最近 N 天及未来排期；无日期的保留（计数 diff 等）。"""
+    try:
+        cutoff = (date.fromisoformat(day) - timedelta(days=max(0, int(max_age_days)))).isoformat()
+    except Exception:  # noqa: BLE001
+        return events
+    out = []
+    for ev in events:
+        d = str(ev.get("occur_date") or "")[:10]
+        if not d or d >= cutoff:
+            out.append(ev)
+    return out
 
 
 def _today_events(conn, day: str) -> list[dict]:
@@ -164,6 +179,8 @@ def register_events(
             today = _today_events(conn, day)
             if not today and enriched:
                 today = enriched
+            # 每日新增只展示“最近 N 天/未来排期”的事件；历史上首次补采的旧文书仍保留在 T2，不混入当日新增
+            today = _fresh_for_daily(today, day, int(cfg.get("t3_max_age_days", 7)))
             extra_items = load_count_diff_items(cfg, day)
             result["t3"] = feishu.replace_daily_t3(cfg, day, today, emap, extra_items=extra_items)
         except Exception as e:  # noqa: BLE001

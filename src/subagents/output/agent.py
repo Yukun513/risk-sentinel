@@ -57,7 +57,7 @@ def build_daily_card(rows: list[dict], day: str | None = None, ledger_url: str =
         for r in news:
             sev = _as_text(r.get("严重度"))
             bits = [f"**{_as_text(r.get('企业名称'))}**｜{sev}", _as_text(r.get("事件摘要"))]
-            for k, label in (("原告/申请人", "原告/申请人"), ("执行标的", "执行标的"),
+            for k, label in (("事件日期", "事件日期"), ("原告/申请人", "原告/申请人"), ("执行标的", "执行标的"),
                              ("法院/机关", "法院"), ("置信度", "置信度")):
                 v = _as_text(r.get(k))
                 if v:
