@@ -306,7 +306,7 @@ def _raw_to_detail(item, factor_code: str, event: dict | None) -> dict:
             _amount_of(execution_target) or _amount_of(asset_desc)
         ),
         "level": level,
-        "confidence": 95 if item.source == "pccz" else 90,
+        "confidence": 95 if item.source in ("pccz", "shcpe") else 90,
         "raw": {"title": item.title, "raw_text": (item.raw_text or "")[:1500], "extra": ex},
     }
 
@@ -323,6 +323,8 @@ def _fetch_via_collect(conn, queue: dict, pace: PaceState, source: str, cfg: dic
         from src.subagents.collector import rmfygg_adapter as adp
     elif source == "tyc":
         from src.subagents.collector import tyc_adapter as adp
+    elif source == "shcpe":
+        from src.subagents.collector import shcpe_adapter as adp
     else:
         return []
 

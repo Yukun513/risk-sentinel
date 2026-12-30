@@ -326,7 +326,7 @@ class TestPolicyClassification(unittest.TestCase):
         for code in policy.codes_by_kind(policy.KIND_RECORDS) + policy.codes_by_kind(policy.KIND_SIGNAL):
             self.assertTrue(policy.detail_kind(code) in (policy.KIND_RECORDS, policy.KIND_SIGNAL))
             if policy.fetch_cost(code) == policy.COST_NONE:
-                # 完全无自动源的（33/34/35）转人工
+                # 完全无自动源的（33/35）转人工
                 self.assertTrue(policy.is_blocked(code), code)
                 self.assertFalse(policy.needs_external_fetch(code), code)
             elif code in policy.TYC_NO_PARSER:
@@ -359,9 +359,12 @@ class TestPolicyClassification(unittest.TestCase):
         self.assertEqual(policy.value_mode("32"), "num")
 
     def test_33_34_35_blocked_not_silently_ok(self):
-        """无自动源的信号型因子必须显式标 blocked，不能混作「已覆盖」。"""
-        for code in ("33", "34", "35"):
+        """无自动源的信号型因子必须显式标 blocked；34 已接票交所官方名单，不再 blocked。"""
+        for code in ("33", "35"):
             self.assertTrue(policy.is_blocked(code), code)
+        self.assertFalse(policy.is_blocked("34"))
+        self.assertTrue(policy.needs_external_fetch("34"))
+        self.assertEqual(policy.source_chain("34"), ("shcpe",))
 
     def test_self_is_not_reported_as_trigger_source(self):
         """'self' 是本地行为，不是采集源，不得出现在 trigger_sources 里。"""
@@ -934,9 +937,10 @@ class TestSourcePriority(unittest.TestCase):
                                  f"{code} 有官方源却没有排在首位：{chain}")
 
     def test_official_source_set(self):
-        """官方源就是法院公告网与破产网，别把商业站混进来。"""
+        """官方源是法院公告网、破产网与票交所披露平台，别把商业站混进来。"""
         self.assertIn("rmfygg", policy.OFFICIAL_SOURCES)
         self.assertIn("pccz", policy.OFFICIAL_SOURCES)
+        self.assertIn("shcpe", policy.OFFICIAL_SOURCES)
         self.assertNotIn("tyc", policy.OFFICIAL_SOURCES)
         self.assertFalse(policy.is_official_source("tyc"))
 

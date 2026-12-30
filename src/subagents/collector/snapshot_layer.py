@@ -199,6 +199,59 @@ def _snapshot_records_aiqicha(conn, entity: dict, day: str,
     return recs
 
 
+def _snapshot_records_shcpe(conn, entity: dict, day: str,
+                           routes: dict) -> list[dict]:
+    """因子 34：读本地票交所月频名单匹配结果（shcpe_issue / shcpe_entity_hit）。
+
+    月频名单在独立任务（collect_shcpe.py / 月频槽位）整份下载并完成匹配后落库，
+    每日快照只读结果：命中条数 0/1（按统一社会信用代码精确匹配）。
+    期次尚未刷新或匹配未完成时返回空列表，由 collect_day 按「接了但本轮未取到」处理。
+    """
+    name = entity.get("name") or ""
+    if not store.table_exists(conn, "shcpe_issue") or not store.table_exists(conn, "shcpe_entity_hit"):
+        return []
+    try:
+        info = conn.execute(
+            "SELECT * FROM shcpe_issue ORDER BY publish_date DESC, issue DESC LIMIT 1"
+        ).fetchone()
+    except Exception:  # noqa: BLE001
+        return []
+    if not info:
+        return []
+    info = dict(info)
+    if not int(info.get("matched") or 0):
+        return []  # 匹配未完成，不能把「没算过」当成 0
+    issue = info.get("issue") or ""
+    hits = int(conn.execute(
+        "SELECT COUNT(*) FROM shcpe_entity_hit WHERE entity_name=? AND issue=?",
+        (name, issue),
+    ).fetchone()[0])
+    total_rows = int(info.get("total_rows") or 0)
+    note = (f"上海票据交易所《{info.get('title') or issue + ' 信用信息未披露名单'}》"
+            f"（期次 {issue}，发布 {info.get('publish_date') or '待核'}，全量 {total_rows} 家）；"
+            f"按统一社会信用代码匹配命中 {hits} 条；月频官方名单，口径为「信用信息未披露」")
+    return [{
+        "entity_name": name,
+        "credit_code": entity.get("credit_code") or "",
+        "factor_code": "34",
+        "value": hits,
+        "kind": "num",
+        "status": store.STATUS_OK,
+        "primary_source": "shcpe",
+        "confidence": 95,
+        "source_url": info.get("source_url") or "",
+        "meta": {
+            "note": note,
+            "issue": issue,
+            "article_id": info.get("article_id") or "",
+            "publish_date": info.get("publish_date") or "",
+            "total_rows": total_rows,
+            "caliber": "未披露名单口径",
+            "frequency": "monthly",
+        },
+    }]
+
+
 def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
     """采集当日全量快照并写表一；返回统计摘要。
 
@@ -233,6 +286,8 @@ def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
         if not name:
             continue
         got = {r["factor_code"]: r for r in _snapshot_records_aiqicha(conn, ent, day, routes)}
+        for r in _snapshot_records_shcpe(conn, ent, day, routes):
+            got[r["factor_code"]] = r
         records: list[dict] = []
         for code in all_codes:
             if not policy.has_source(code):

@@ -81,6 +81,8 @@ _WIRED = frozenset({
     # （16 曾错配「询价评估」表，2026-12-30 已撤映射），
     # 加了会让队列里堆满永远取不到明细的空任务，故不加（见 TYC_NO_PARSER）。
     "12", "14", "21", "22", "23",
+    # shcpe 上海票据交易所《信用信息未披露名单》（月频官方名单，2026-12-30 接入）。
+    "34",
 })
 
 # 有天眼查页面、但 parse_tables 尚无对应表头分支的因子。
@@ -158,8 +160,9 @@ _FACTOR_SPEC: dict[str, tuple[str, str, str, str, str]] = {
            "破产受理：需管理人、债权申报截止日、程序阶段"),
     "33": (KIND_SIGNAL, "num", COST_NONE, "",
            "债券违约：需违约债券代码、规模、兑付进展；当前无自动源"),
-    "34": (KIND_SIGNAL, "num", COST_NONE, "",
-           "商票逾期：需逾期票据金额、承兑主体、持续天数；当前无自动源"),
+    "34": (KIND_SIGNAL, "num", COST_REUSE, "shcpe",
+           "商票逾期：票交所《信用信息未披露名单》（月频官方名单，2026-02 起替代原逾期/"
+           "持续逾期名单）全量下载后按统一社会信用代码匹配；口径为未披露名单，非逐张逾期明细"),
     "35": (KIND_SIGNAL, "num", COST_NONE, "",
            "评级下调：需评级机构、下调前后等级、报告理由；当前无自动源"),
 }
@@ -220,6 +223,9 @@ NO_SOURCE_CODES: frozenset[str] = frozenset(
 _COLLECTOR: dict[str, str] = {
     **{c: "aiqicha" for c in ("01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
                               "11", "17", "18", "24", "28", "32")},
+    # 票交所月频名单：第一层读本地已匹配结果（shcpe_entity_hit）给 0/1，
+    # 网络刷新由月频任务（shcpe_adapter.refresh_monthly）负责，不在每日快照里抓。
+    "34": "shcpe",
 }
 
 # 第一层能真正取到值的因子 = 登记了第一层采集器 且 该来源确实给数。
@@ -266,6 +272,7 @@ DETAIL_SOURCE_CHAIN: dict[str, tuple[str, ...]] = {
     "25": ("rmfygg",),          # 司法拍卖
     "26": ("pccz",),            # 破产 → 全国企业破产重整案件信息网
     "27": ("pccz",),
+    "34": ("shcpe",),           # 商票逾期 → 上海票据交易所披露平台（月频未披露名单）
     "11": ("aiqicha_detail",),  # 工商公示口径
     "17": ("aiqicha_detail",),
     "18": ("aiqicha_detail",),
@@ -280,7 +287,8 @@ DETAIL_SOURCE_CHAIN: dict[str, tuple[str, ...]] = {
 }
 
 # 官方源集合：决定置信度口径与 T6「是否与官方一致」的留痕
-OFFICIAL_SOURCES = frozenset({"rmfygg", "pccz"})
+# shcpe = 上海票据交易所披露平台（官方），34 的月频《信用信息未披露名单》来源。
+OFFICIAL_SOURCES = frozenset({"rmfygg", "pccz", "shcpe"})
 
 
 def is_official_source(source: str) -> bool:
