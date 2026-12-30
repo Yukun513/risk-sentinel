@@ -980,6 +980,18 @@ class TestSourcePriority(unittest.TestCase):
             "SELECT 数据状态 FROM v_t3_daily WHERE 因子编号='33'").fetchone()
         self.assertEqual(row["数据状态"], "待核查")
 
+    def test_count_only_factor32_status_in_view(self):
+        """32 对外投资仅计数：有增量无明细时数据状态=计数变动/明细待补，不标待核查。"""
+        store.put_snapshot(self.conn, "2026-12-29", ENT, "32", 19)
+        store.put_snapshot(self.conn, "2026-12-30", ENT, "32", 20)
+        store.detect_changes(self.conn, "2026-12-30")
+        cfg = {"watchlist_path": "", "routing": {}, "sources": {}, "pace": {}}
+        dl.fetch_day(cfg, self.conn, day="2026-12-30")
+        row = self.conn.execute(
+            "SELECT 今日新增数, 数据状态 FROM v_t3_daily WHERE 因子编号='32'").fetchone()
+        self.assertEqual(row["今日新增数"], 1)
+        self.assertEqual(row["数据状态"], "计数变动/明细待补")
+
     def test_view_has_notice_type_and_caliber(self):
         """v_source_observations 带 notice_type / caliber，供登记侧按口径调置信度。"""
         cols = [r[1] for r in self.conn.execute(

@@ -168,7 +168,10 @@ SELECT
   q.factor_name            AS 事件二级,
   -- 名单型没有数值差，用「现值-前值」的集合规模差近似不了，就留 NULL 让登记侧填，
   -- 绝不用 0 顶替（0 在 T3 里含义是「今日无新增」，与「类型不适用」是两回事）。
-  q.delta                  AS 今日新增数,
+  -- delta 在库里是 REAL；整数条数去小数位，避免「新增 1.0 条」这种读法
+  CASE WHEN q.delta IS NOT NULL AND q.delta = CAST(q.delta AS INTEGER)
+       THEN CAST(q.delta AS INTEGER) ELSE q.delta END
+                           AS 今日新增数,
   q.prev_value             AS 前值,
   q.curr_value             AS 现值,
   -- 摘要按变动类型给不同措辞：数值型讲「新增 N 条」，名单型讲「名单变动」，
@@ -178,7 +181,10 @@ SELECT
      ELSE q.factor_code || ' ' || q.factor_name
    END)
   || (CASE
-        WHEN q.delta IS NOT NULL THEN ' 新增 ' || CAST(q.delta AS TEXT) || ' 条'
+        WHEN q.delta IS NOT NULL THEN ' 新增 ' ||
+             (CASE WHEN q.delta = CAST(q.delta AS INTEGER)
+                   THEN CAST(CAST(q.delta AS INTEGER) AS TEXT)
+                   ELSE CAST(q.delta AS TEXT) END) || ' 条'
         WHEN q.change_type = 'changed' THEN ' 名单有变动'
         WHEN q.change_type = 'appear' THEN ' 首次出现'
         ELSE ' 有更新'
@@ -190,6 +196,9 @@ SELECT
   CASE
     WHEN (SELECT COUNT(*) FROM factor_detail d WHERE d.queue_id = q.queue_id) > 0
       THEN '有明细'
+    -- 32 对外投资为「仅计数」型（决策不下钻）：变动只报计数，不产明细，
+    -- 按与登记侧约定的口径单列，不能混成「待核查」（那是无自动源的语义）
+    WHEN q.factor_code = '32' THEN '计数变动/明细待补'
     WHEN q.status = 'no_detail' THEN '明细待补'
     WHEN q.status = 'manual' THEN '待核查'
     WHEN q.status IN ('failed','error') THEN '采集失败'
