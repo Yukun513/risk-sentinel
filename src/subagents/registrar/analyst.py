@@ -22,7 +22,24 @@ def _join(v) -> str:
     return "" if v is None else str(v)
 
 
-def rule_based(ev: dict) -> dict:
+def _latest(ev: dict, window_days: int = 7) -> str:
+    """最新公开判定：来源显式字段优先；否则按事件日期相对最近窗口判断。"""
+    extra = ((ev.get("detail") or {}).get("extra") or {}) if isinstance(ev.get("detail"), dict) else {}
+    v = str(extra.get("is_latest") or "").strip()
+    if v in ("是", "否", "待核"):
+        return v
+    d = str(ev.get("occur_date") or "")[:10]
+    if not d:
+        return "待核"
+    try:
+        from datetime import date, timedelta
+        cutoff = (date.today() - timedelta(days=max(0, int(window_days)))).isoformat()
+        return "是" if d >= cutoff else "否"
+    except Exception:  # noqa: BLE001
+        return "待核"
+
+
+def rule_based(ev: dict, cfg: dict | None = None) -> dict:
     sub = ev.get("subcategory") or ""
     f = parse_factor(sub)
     title = (ev.get("title") or "").strip()
@@ -33,6 +50,9 @@ def rule_based(ev: dict) -> dict:
         defendant = extra.get("defendant") or extra.get("respondent") or _join(extra.get("respondents"))
         target = extra.get("execution_target") or extra.get("target_amount") or ""
         asset = extra.get("asset") or extra.get("asset_desc") or extra.get("标的物") or ""
+        persons = extra.get("related_persons") or extra.get("persons") or extra.get("legal_person") or ""
+        amount = ev.get("amount") if ev.get("amount") is not None else extra.get("amount")
+        latest = _latest(ev, int((cfg or {}).get("latest_public_days", 7)))
         parts = [f.short]
         if plaintiff:
             parts.append(f"原告/申请人：{plaintiff}")
@@ -40,26 +60,35 @@ def rule_based(ev: dict) -> dict:
             parts.append(f"被告/被申请人：{defendant}")
         if target:
             parts.append(f"执行标的：{target}")
+        if amount not in (None, ""):
+            parts.append(f"涉及金额：{amount}")
         if asset:
             parts.append(f"涉及资产：{asset}")
+        if persons:
+            parts.append(f"涉及人员：{persons}")
         if ev.get("case_no"):
             parts.append(f"案号：{ev['case_no']}")
         if ev.get("court"):
             parts.append(f"法院：{ev['court']}")
         # 有结构化当事人/标的时优先输出结构化摘要；否则保留原始标题
-        summary = "；".join(parts) if (plaintiff or defendant or target) else (title or f.short)
+        summary = "；".join(parts) if (plaintiff or defendant or target or amount not in (None, "") or persons) else (title or f.short)
         if len(summary) > 180:
             summary = summary[:180] + "…"
         return {"summary": summary, "impact": impact, "action": action, "factor_code": f.code,
-                "factor_name": f.name, "engine": "rule"}
+                "factor_name": f.name, "engine": "rule", "amount": amount,
+                "is_latest": latest, "related_persons": persons, "asset": asset,
+                "plaintiff": plaintiff, "defendant": defendant, "execution_target": target}
     summary = title or sub or "未分类事件"
+    extra = ((ev.get("detail") or {}).get("extra") or {}) if isinstance(ev.get("detail"), dict) else {}
     return {
         "summary": summary[:180],
         "impact": "新增事项，需核实具体金额、相对方及对我方债权/担保/项目的影响",
         "action": "核实事件明细并评估对我方债权/担保/项目的影响",
-        "factor_code": "",
-        "factor_name": sub,
-        "engine": "rule",
+        "factor_code": "", "factor_name": sub, "engine": "rule",
+        "amount": ev.get("amount") if ev.get("amount") is not None else extra.get("amount"),
+        "is_latest": _latest(ev), "related_persons": extra.get("related_persons") or "",
+        "asset": extra.get("asset") or "", "plaintiff": extra.get("plaintiff") or "",
+        "defendant": extra.get("defendant") or "", "execution_target": extra.get("execution_target") or "",
     }
 
 
@@ -113,7 +142,7 @@ def llm_enrich(ev: dict, base: dict, cfg: dict | None) -> dict:
 
 def analyze_event(ev: dict, ent: dict | None = None, cfg: dict | None = None) -> dict:
     """返回 {summary, impact, action, factor_code, factor_name, engine}。"""
-    base = rule_based(ev)
+    base = rule_based(ev, cfg)
     if not ev.get("level") or ev.get("level") not in VALID_LEVELS:
         f = parse_factor(ev.get("subcategory") or "")
         ev["level"] = f.level if f else (base.get("level") or "P2")

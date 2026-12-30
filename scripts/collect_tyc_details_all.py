@@ -163,6 +163,7 @@ def parse_tables(tables, name, code, status, only_factors=None):
                 "置信度": 75,
                 "被告/被申请人": name if typ in ("被执行人", "终本案件", "失信被执行人", "限制高消费") else "",
                 "执行标的": (f"{amt:,.2f} 元" if amt is not None else ""),
+                "涉及人员": "", "是否最新公开": "是" if dt and dt >= time.strftime("%Y-%m-%d", time.localtime(time.time() - 7*86400)) else "否",
             })
     return rows
 

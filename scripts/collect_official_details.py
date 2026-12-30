@@ -281,7 +281,7 @@ def main():
                  "事件摘要": p["title"][:200], "法院/机关": p["court"], "严重度": ["P0"],
                  "对我方影响": "可能影响债权申报/受偿顺序", "建议动作": "核实案号、法院与债权申报截止日",
                  "原文链接": p["url"], "处置状态": ["待确认"], "备注": "官方源：破产网",
-                 "被告/被申请人": name, "置信度": 95}, k)
+                 "被告/被申请人": name, "置信度": 95, "是否最新公开": "是"}, k)
         for x in (rmfygg_search(sess, name) if do_rmfy else []):
             typ = x["type"] or "法院公告"
             bump("rmfygg", _rmfygg_factor(typ))
@@ -292,7 +292,8 @@ def main():
                  "事件摘要": f"{x['people']}｜{x['content'][:160]}", "法院/机关": x["court"], "严重度": ["P2"],
                  "对我方影响": "需核查是否涉及我方债权/诉讼权利", "建议动作": "核实公告原文与送达/答辩期限",
                  "原文链接": x["url"], "处置状态": ["待确认"], "备注": "官方源：人民法院公告网",
-                 **_party_fields(f"{x.get('people','')} {x.get('content','')}"), "置信度": 90}, k)
+                 **_party_fields(f"{x.get('people','')} {x.get('content','')}"), "置信度": 90,
+                 "涉及人员": x.get("people") or "", "是否最新公开": "是"}, k)
         if name in aqc:
             for it in aqc[name]["lists"].get("abnormalAjax") or []:
                 bump("aiqicha_detail", "11")
@@ -302,7 +303,7 @@ def main():
                      "事件摘要": f"列入原因：{it.get('enterReason','')}｜决定机关：{it.get('authority','')}", "法院/机关": it.get("authority") or "",
                      "严重度": ["P1"], "对我方影响": "经营/信用异常，影响履约能力", "建议动作": "核实异常原因与移出条件",
                      "原文链接": "https://aiqicha.baidu.com/", "处置状态": ["待确认"], "备注": "爱企查 abnormalAjax",
-                     "置信度": 80}, k)
+                     "置信度": 80, "是否最新公开": "是"}, k)
             for it in aqc[name]["lists"].get("stockFreezeAjax") or []:
                 bump("aiqicha_detail", "24")
                 k = ("股权冻结", it.get("notificationNumber") or "", "")
@@ -311,7 +312,7 @@ def main():
                      "事件摘要": f"被执行人：{it.get('beExecutedPerson','')}｜冻结金额：{it.get('equalityAmount','')}｜状态：{it.get('status','')}",
                      "严重度": ["P0"], "对我方影响": "股权处置权受限/控制权可能变化", "建议动作": "核实冻结期限与申请执行人",
                      "原文链接": "https://aiqicha.baidu.com" + (it.get("detailUrl") or ""), "处置状态": ["待确认"], "备注": "爱企查 stockFreezeAjax",
-                     "置信度": 80}, k)
+                     "置信度": 80, "是否最新公开": "是"}, k)
             for it in aqc[name]["lists"].get("equityPledgeAjax") or []:
                 bump("aiqicha_detail", "28")
                 k = ("股权出质", it.get("licenseNumber") or "", it.get("issueDate") or "")

@@ -132,41 +132,25 @@ def _company_phrase(name: str, rows: list[dict]) -> str:
 
 
 def _company_event_rows(rows: list[dict]) -> str:
-    """公司段落里的逐事件表格：终本用金额表，其他用通用表。"""
-    if rows and all(event_bucket(r) == "终本" for r in rows):
-        lines = [
-            "| 日期 | 案号 | 执行标的（元） | 未履行（元） | 原文 |",
-            "|---|---|---:|---:|---|",
-        ]
-        total_target = total_unpaid = 0.0
-        for r in sorted(rows, key=date_of):
-            summary = as_text(r.get("事件摘要"))
-            m1 = re.search(r"执行标的\s*([\d,.]+)", summary)
-            m2 = re.search(r"未履行\s*([\d,.]+)", summary)
-            target = _amt(m1.group(1)) if m1 else None
-            unpaid = _amt(m2.group(1)) if m2 else _amt(r.get("涉及金额"))
-            if target is not None:
-                total_target += target
-            if unpaid is not None:
-                total_unpaid += unpaid
-            target_s = f"{target:,.2f}" if target is not None else "—"
-            unpaid_s = f"{unpaid:,.2f}" if unpaid is not None else "—"
-            lines.append(f"| {date_of(r)[5:]} | {_case_of(r, '')} | {target_s} | {unpaid_s} | [原文]({event_url(r)}) |")
-        lines.append(f"| 合计 | — | {total_target:,.2f} | {total_unpaid:,.2f} | — |")
-        return "\n".join(lines)
-
+    """逐事件明细表（总分结构的公司段）：日期、因子、摘要、当事人、标的/金额、案号、法院、链接。"""
     lines = [
-        "| 日期 | 事件类型 | 摘要 | 原告/申请人 | 执行标的 | 案号 | 法院/机关 | 原文 |",
-        "|---|---|---|---|---|---|---|---|",
+        "| 日期 | 因子 | 事件摘要 | 原告/申请人 | 被告/被申请人 | 执行标的/金额 | 涉及资产/人员 | 案号 | 法院/机关 | 原文 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in sorted(rows, key=date_of):
         summary = as_text(r.get("事件摘要")).replace("|", "｜")
-        if len(summary) > 80:
-            summary = summary[:80] + "…"
-        case = _case_of(r, as_text(r.get("企业名称")))
-        plaintiff = as_text(r.get("原告/申请人")) or "待核查"
-        target = as_text(r.get("执行标的")) or "待核查"
-        lines.append(f"| {date_of(r)[5:]} | {as_text(r.get('事件二级'))} | {summary} | {plaintiff} | {target} | {case} | {as_text(r.get('法院/机关')) or '待核查'} | [原文]({event_url(r)}) |")
+        if len(summary) > 100:
+            summary = summary[:100] + "…"
+        amount = as_text(r.get("执行标的")) or (
+            f"{_amt(r.get('涉及金额')):,.2f} 元" if _amt(r.get("涉及金额")) is not None else "")
+        extra = "；".join(x for x in (as_text(r.get("涉及资产")), as_text(r.get("涉及人员"))) if x)
+        lines.append(
+            f"| {date_of(r)[5:]} | {as_text(r.get('事件二级')) or '—'} | {summary or '—'} | "
+            f"{as_text(r.get('原告/申请人')) or '待核查'} | {as_text(r.get('被告/被申请人')) or '待核查'} | "
+            f"{amount or '待核查'} | {extra or '待核查'} | {_case_of(r, as_text(r.get('企业名称')))} | "
+            f"{as_text(r.get('法院/机关')) or '待核查'} | "
+            f"{'[原文](' + event_url(r) + ')' if event_url(r) else '待核查'} |"
+        )
     return "\n".join(lines)
 
 
@@ -300,7 +284,7 @@ def build_report(
     lines.append(f"> 统计周期：{start} 至 {end} · 数据截至 {generated_at}（北京时间）")
     lines.append(f"> 监测范围：{len(t1_rows)} 家关联主体 · 数据来源：合作主体风险监测台账（T1/T2/T3，采集来源见事件备注）")
     lines.append("")
-    lines.append("## 一、本周结论与全景")
+    lines.append("## 一、本周总览")
     lines.append("")
     lines.append(one_line)
     lines.append("")
@@ -325,7 +309,6 @@ def build_report(
             absent.append(label)
     absent_text = "、".join(absent) if absent else "无"
     lines.append(f"- **本周无新增**：{absent_text}。")
-    lines.append("- **待补**：相关主体的关联项目、债权金额、担保方式、责任跟进人多未录入，以下「对我方影响」为条件式判断，需业务/法务补录后定级。")
     lines.append("")
     if chart_dashboard:
         lines.append("### 本周风险一图看懂")
@@ -341,7 +324,7 @@ def build_report(
         lines.append("")
 
     # 二、公司逐一说明
-    lines.append("## 二、公司逐一说明")
+    lines.append("## 二、逐家企业新增事件")
     lines.append("")
     if not by_company:
         lines.append(f"本周 {len(t1_rows)} 家监测主体均无新增事件。")
@@ -355,16 +338,6 @@ def build_report(
         lines.append("")
         lines.append(_company_event_rows(rows))
         lines.append("")
-        t3_hits = [
-            r for r in (t3_rows or [])
-            if as_text(r.get("企业名称")) == name and start <= as_text(r.get("日期"))[:10] <= end
-        ]
-        if t3_hits:
-            bits = []
-            for r in t3_hits[:3]:
-                bits.append(f"{as_text(r.get('事件二级'))}：{as_text(r.get('事件摘要'))}（来源 {_source_label(r)}）")
-            lines.append("**补充信号（待核）**：" + "；".join(bits) + "。")
-            lines.append("")
         profile_bits = [f"台账当前最高风险 **{p['risk']}**"]
         if p["factor_count"] is not None:
             profile_bits.append(f"异常 {p['factor_count']} 个因子 / {p['total_count']} 条")
@@ -375,12 +348,7 @@ def build_report(
         profile_bits.append(f"存续状态：{p['status']}")
         lines.append("**公司当前画像**：" + "；".join(profile_bits) + "。")
         lines.append("")
-        note = _small_amount_note(rows)
-        if note:
-            lines.append(f"**初步判断**：{note}")
-            lines.append("")
-        lines.append(f"**对我方影响**：{_impact_text(rows)}")
-        lines.append("")
+
 
     # 四、持续跟踪与数据说明
     lines.append("## 三、持续跟踪与数据说明")
@@ -426,50 +394,7 @@ def build_report(
     lines.append("- **局限**：我方关联信息（债权金额、担保方式、抵押顺位、关联项目、责任人）尚未录入，影响判断无法量化；部分来源存在 1–2 日延迟，后续以官方源复核为准。")
     lines.append("")
 
-    # 五、概览总表与明细
-    lines.append("## 四、本周概览总表与明细")
-    lines.append("")
-    lines.append("### 本周概览总表")
-    lines.append("")
-    lines.append("| 指标 | 本周 | 说明 |")
-    lines.append("|---|---:|---|")
-    lines.append(f"| 监测主体 | {len(t1_rows)} | — |")
-    lines.append(f"| 有新增事件主体 | {n_companies} | 占 {(n_companies / len(t1_rows) * 100 if t1_rows else 0):.0f}% |")
-    lines.append(f"| 新增记录 | {len(window_records)} 条 | T2 窗口记录 |")
-    lines.append(f"| 去重后事件 | {n_events} 起 | P1 {n_p1} / P2 {n_p2} / P0 {n_p0} |")
-    lines.append(f"| 事件类型 | {type_bits} | — |")
-    lines.append(f"| 待核实 | {1 if small else 0} 项 | " + ("朗同类小额终本待核" if small else "—") + " |")
-    lines.append(f"| 新增 P0 | {n_p0} | " + ("无" if n_p0 == 0 else "见公司逐一说明") + " |")
-    lines.append("")
-    lines.append(f"### {len(t1_rows)} 家主体风险快照明细")
-    lines.append("")
-    lines.append("| 企业 | 当前最高风险 | 异常因子数 | 异常总条数 | 本周新增(去重) | 是否需行动 |")
-    lines.append("|---|---|---|---|---|---|")
-    new_cnt = Counter(as_text(r.get("企业名称")) for r in events)
-    for r in t1_rows:
-        nm = as_text(r.get("企业名称"))
-        p = profile_of(r)
-        lines.append(
-            f"| {nm} | {p['risk']} | {r.get('异常因子数') if r.get('异常因子数') is not None else '—'} | "
-            f"{r.get('异常总条数') if r.get('异常总条数') is not None else '—'} | {new_cnt.get(nm, 0) or '—'} | {p['need_action']} |"
-        )
-    lines.append("")
-    lines.append(f"## 附表 A：本周新增事件明细（去重后 {n_events} 起）")
-    lines.append("")
-    lines.append("| # | 日期 | 企业 | 等级 | 事件类型 | 摘要 | 案号 | 未履行/金额（元） | 法院 | 原文 |")
-    lines.append("|---|---|---|---|---|---|---|---|---:|---|")
-    for i, r in enumerate(sorted(events, key=lambda x: (date_of(x), as_text(x.get("企业名称")), as_text(x.get("案号/文号")))), 1):
-        summary = as_text(r.get("事件摘要")).replace("|", "｜")
-        if len(summary) > 64:
-            summary = summary[:64] + "…"
-        amt = _amt(r.get("涉及金额"))
-        lines.append(
-            f"| {i} | {date_of(r)} | {as_text(r.get('企业名称'))} | {level_of(r)} | {as_text(r.get('事件二级'))} | "
-            f"{summary} | {_case_of(r, as_text(r.get('企业名称')))} | {f'{amt:,.2f}' if amt is not None else '—'} | "
-            f"{as_text(r.get('法院/机关')) or '—'} | [原文]({event_url(r)}) |"
-        )
-    lines.append("")
     lines.append("---")
     lines.append("")
-    lines.append("*说明：本报告由风险监测 Agent 基于 T1 企业总表、T2 异常总表与 T3 每日新增异常表自动汇总；「对我方影响」为规则初判，需风控/法务复核后发送；未核实信息已标注待核查。*")
+    lines.append("*说明：本报告由风险监测 Agent 基于 T1 企业总表、T2 异常总表与 T3 每日新增异常表自动汇总；数字均来自 T1/T2/T3；未核实字段已标注待核查。*")
     return "\n".join(lines)
