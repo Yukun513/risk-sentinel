@@ -40,7 +40,7 @@ def _canonical_factor_labels(ev: dict) -> tuple[str, str]:
 T2_FIELDS = {
     "事件ID", "企业名称", "统一社会信用代码", "主体类别", "与我方关系", "当前存续状态",
     "事件日期", "事件一级", "事件二级", "事件摘要", "变动前", "变动后", "严重度",
-    "案号/文号", "法院/机关", "涉及金额", "原告/申请人", "被告/被申请人", "执行标的",
+    "案号/文号", "法院/机关", "涉及金额", "涉及资产", "原告/申请人", "被告/被申请人", "执行标的",
     "置信度", "对我方影响", "建议动作", "处置状态",
     "原文链接", "关联项目/资产包", "责任跟进人", "备注",
 }
@@ -213,7 +213,8 @@ def _party_fields(ev: dict) -> dict:
     plaintiff = extra.get("plaintiff") or extra.get("applicant") or _join(extra.get("applicants"))
     defendant = extra.get("defendant") or extra.get("respondent") or _join(extra.get("respondents"))
     target = extra.get("execution_target") or extra.get("target_amount") or ""
-    return {"原告/申请人": plaintiff, "被告/被申请人": defendant, "执行标的": target}
+    asset = extra.get("asset") or extra.get("asset_desc") or extra.get("标的物") or ""
+    return {"原告/申请人": plaintiff, "被告/被申请人": defendant, "执行标的": target, "涉及资产": asset}
 
 
 def _advice(ev: dict) -> tuple[str, str]:
@@ -476,6 +477,7 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
             "事件日期": next((_t(r, "事件日期") for r in recs if _t(r, "事件日期")), f"{day} 00:00"),
             "严重度": sevs[0] if sevs else ("P2" if not items else "P2"),
             "法院/机关": _merged("法院/机关"),
+            "涉及资产": _merged("涉及资产"),
             "原告/申请人": _merged("原告/申请人"),
             "被告/被申请人": _merged("被告/被申请人"),
             "执行标的": _merged("执行标的"),

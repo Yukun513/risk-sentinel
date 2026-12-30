@@ -32,6 +32,7 @@ def rule_based(ev: dict) -> dict:
         plaintiff = extra.get("plaintiff") or extra.get("applicant") or _join(extra.get("applicants"))
         defendant = extra.get("defendant") or extra.get("respondent") or _join(extra.get("respondents"))
         target = extra.get("execution_target") or extra.get("target_amount") or ""
+        asset = extra.get("asset") or extra.get("asset_desc") or extra.get("标的物") or ""
         parts = [f.short]
         if plaintiff:
             parts.append(f"原告/申请人：{plaintiff}")
@@ -39,6 +40,8 @@ def rule_based(ev: dict) -> dict:
             parts.append(f"被告/被申请人：{defendant}")
         if target:
             parts.append(f"执行标的：{target}")
+        if asset:
+            parts.append(f"涉及资产：{asset}")
         if ev.get("case_no"):
             parts.append(f"案号：{ev['case_no']}")
         if ev.get("court"):

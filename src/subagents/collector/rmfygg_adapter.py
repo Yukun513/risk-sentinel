@@ -157,6 +157,7 @@ def _party_fields(text: str) -> dict:
         "plaintiff": r"(?:原告|上诉人|申请人)\s*[:：]\s*([^；;，,。\n]{2,60})",
         "defendant": r"(?:被告|被上诉人|被申请人|被执行人)\s*[:：]\s*([^；;，,。\n]{2,60})",
         "execution_target": r"执行标的(?:金额)?\s*[:：]?\s*([\d,，.]+\s*(?:万)?元?)",
+        "asset": r"(?:标的物|涉及资产|拍卖标的|变卖标的)\s*[:：]\s*([^；;，,。\n]{2,80})",
     }
     import re
     for k, pat in patterns.items():

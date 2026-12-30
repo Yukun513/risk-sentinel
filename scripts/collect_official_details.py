@@ -185,6 +185,9 @@ def _party_fields(text: str) -> dict:
     m = re.search(r"执行标的(?:金额)?\s*[:：]?\s*([\d,，.]+\s*(?:万)?元?)", text or "")
     if m:
         out["执行标的"] = m.group(1).strip()
+    m = re.search(r"(?:标的物|涉及资产|拍卖标的|变卖标的)\s*[:：]\s*([^；;，,。\n]{2,80})", text or "")
+    if m:
+        out["涉及资产"] = m.group(1).strip()
     return out
 
 
