@@ -36,6 +36,7 @@ SOURCE_LABELS = {
     "manual_gsxt": "国家企业信用信息公示系统（人工）",
     "manual_wenshu": "裁判文书网（人工）",
     "manual_zhongdeng": "中登网（人工）",
+    "shcpe": "上海票据交易所",
     "manual_other": "人工核验",
 }
 
@@ -80,7 +81,7 @@ _ROUTES: dict[str, dict[str, list[str]]] = {
     "31": {"primary": ["tyc"], "cross": ["qixin"], "trigger": ["tyc_detail"]},
     "32": {"primary": ["tyc"], "cross": ["aiqicha"], "trigger": ["tyc_detail"]},
     "33": {"primary": ["manual_other"], "cross": [], "trigger": ["manual_other"]},
-    "34": {"primary": ["manual_other"], "cross": [], "trigger": ["manual_other"]},
+    "34": {"primary": ["shcpe"], "cross": ["manual_other"], "trigger": ["shcpe"]},
     "35": {"primary": ["manual_other"], "cross": [], "trigger": ["manual_other"]},
 }
 
