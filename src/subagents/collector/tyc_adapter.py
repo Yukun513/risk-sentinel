@@ -51,7 +51,6 @@ ROOT = Path(__file__).resolve().parents[3]
 SUPPORTED_FACTORS: dict[str, tuple[str, ...]] = {
     "12": ("严重违法失信",),
     "14": ("欠税公告",),
-    "16": ("询价评估",),
     "21": ("失信被执行人",),
     "22": ("限制高消费",),
     "23": ("终本案件",),
@@ -59,7 +58,7 @@ SUPPORTED_FACTORS: dict[str, tuple[str, ...]] = {
     # 先登记为「通道可用、解析未覆盖」，不参与声明支持。
 }
 # 明确不支持的（按老大决策填「无明细」，不在此处强行凑数）：
-UNSUPPORTED_FACTORS = ("13", "15", "29", "30", "31")
+UNSUPPORTED_FACTORS = ("13", "15", "16", "29", "30", "31")  # 16：曾错配询价评估表，2026-12-30 撤映射
 
 DEFAULT_CDP = "http://127.0.0.1:9222"
 CHANNEL = "tyc"

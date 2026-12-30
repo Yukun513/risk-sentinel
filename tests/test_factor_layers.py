@@ -980,6 +980,18 @@ class TestSourcePriority(unittest.TestCase):
             "SELECT 数据状态 FROM v_t3_daily WHERE 因子编号='33'").fetchone()
         self.assertEqual(row["数据状态"], "待核查")
 
+    def test_factor16_no_xunjia_mismatch(self):
+        """16 抽查检查不得再映射到天眼查「询价评估」表（2026-12-30 撤错配）。"""
+        from src.subagents.collector import factor_policy as policy
+        from src.subagents.collector import tyc_adapter
+        self.assertNotIn("16", tyc_adapter.SUPPORTED_FACTORS)
+        self.assertIn("16", tyc_adapter.UNSUPPORTED_FACTORS)
+        self.assertIn("16", policy.TYC_NO_PARSER)
+        self.assertNotIn("16", policy._WIRED)
+        self.assertEqual(policy.source_chain("16"), ())
+        for types in tyc_adapter.SUPPORTED_FACTORS.values():
+            self.assertNotIn("询价评估", types)
+
 
 if __name__ == "__main__":
     unittest.main()
