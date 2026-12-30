@@ -47,6 +47,7 @@ T2_FIELDS = {
 }
 T3_FIELDS = {
     "日期", "新增日期", "今日状态", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
+    "记录类型", "数据状态",
     "因子编号", "今日新增数", "事件日期", "变动前", "变动后", "严重度", "法院/机关",
     "涉及金额", "涉及资产", "涉及人员", "是否最新公开",
     "原告/申请人", "被告/被申请人", "执行标的", "置信度",
@@ -531,6 +532,51 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
             "备注": "每日记录：今日无任何公司新增",
         })
     return rows
+
+
+def replace_daily_t3_rows(cfg: dict, day: str, rows: list[dict]) -> dict:
+    """按给定 T3 行重写某日 T3（登记侧分层视图路径用）。"""
+    fs = cfg["feishu"]
+    tid = (fs.get("tables") or {}).get("t3") or (fs.get("tables") or {}).get("T3")
+    if not tid:
+        raise LarkError("未配置 tables.t3")
+    ids: list[str] = []
+    offset = 0
+    while True:
+        d = _run([
+            "base", "+record-list", "--base-token", fs["base_token"], "--table-id", tid,
+            "--as", fs.get("identity", "user"), "--limit", "200", "--offset", str(offset),
+            "--format", "json",
+        ]).get("data") or {}
+        cols = d.get("fields") or []
+        batch = d.get("data") or []
+        rids = d.get("record_id_list") or []
+        pos = {c: k for k, c in enumerate(cols)}
+        for rid, row in zip(rids, batch):
+            dates = [str(row[pos.get(k, -1)] if k in pos else "")[:10] for k in ("日期", "新增日期")]
+            if day in dates:
+                ids.append(rid)
+        if not batch or len(batch) < 200:
+            break
+        offset += len(batch)
+    deleted = 0
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        _run([
+            "base", "+record-delete", "--base-token", fs["base_token"], "--table-id", tid,
+            "--as", fs.get("identity", "user"), "--json", json.dumps({"record_id_list": chunk}),
+            "--yes",
+        ])
+        deleted += len(chunk)
+    out_rows = rows or [{
+        "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
+        "企业名称": "今日无任何公司新增", "统一社会信用代码": "",
+        "今日状态": ["今日无新增"], "事件摘要": "今日无任何公司新增",
+        "备注": "每日记录：今日无任何公司新增",
+    }]
+    _batch_create(cfg, "t3", out_rows)
+    return {"ok": True, "deleted": deleted, "created": len(out_rows),
+            "companies": len({r.get("企业名称") for r in out_rows if "有新增" in (r.get("今日状态") or [])})}
 
 
 def replace_daily_t3(cfg: dict, day: str, events: list[dict],

@@ -252,6 +252,63 @@ def _snapshot_records_shcpe(conn, entity: dict, day: str,
     }]
 
 
+# 天眼查商业页兜底：第一层 `coverage_raw.json` 已有 Lxx 计数的因子。
+# 运行前由 collect_commercial.py --sites tyc（或补充采集脚本）刷新该文件。
+_TYC_SUPPLEMENT_CODES = ("12", "13", "14", "15", "21", "23", "29", "30", "31")
+
+
+def _load_coverage_raw(cfg: dict) -> dict:
+    p = cfg.get("coverage_raw_path")
+    if p:
+        path = Path(p) if Path(p).is_absolute() else ROOT / p
+    elif cfg.get("raw_dir"):
+        path = Path(cfg["raw_dir"]).parent / "coverage_raw.json"
+    else:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _snapshot_records_tyc_supplement(entity: dict, raw: dict, routes: dict) -> list[dict]:
+    """用天眼查/企查查/启信宝商业页计数补齐爱企查不覆盖的第一层因子。
+
+    只取 coverage_raw 中已有数值；缺失不写 0，避免把「没解析到」误判成无风险。
+    """
+    name = entity.get("name") or ""
+    rec = raw.get(name) or {}
+    out: list[dict] = []
+    if not isinstance(rec, dict):
+        return out
+    for code in _TYC_SUPPLEMENT_CODES:
+        for src in ("tyc", "qcc", "qixin"):
+            node = rec.get(src) or {}
+            counts = node.get("counts") or {}
+            v = counts.get(f"L{code}") if isinstance(counts, dict) else None
+            if v is None:
+                continue
+            try:
+                val = int(v)
+            except (TypeError, ValueError):
+                continue
+            out.append({
+                "entity_name": name,
+                "credit_code": entity.get("credit_code") or "",
+                "factor_code": code,
+                "value": val,
+                "kind": "num",
+                "status": store.STATUS_OK,
+                "primary_source": src,
+                "confidence": 70 if src == "tyc" else 65,
+                "source_url": node.get("url") or "",
+                "meta": {"note": f"coverage_raw {src} 当前在册计数；商业页快照"},
+            })
+            break
+    return out
+
+
 def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
     """采集当日全量快照并写表一；返回统计摘要。
 
@@ -280,6 +337,7 @@ def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
              "self_details": 0, "prev_day": prev_day,
              "upstream_created": created, "pending_wiring": 0, "l2_only": 0}
     all_codes = sorted(policy.FACTORS)
+    coverage_raw = _load_coverage_raw(cfg)
 
     for ent in entities:
         name = ent.get("name") or ""
@@ -288,9 +346,12 @@ def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
         got = {r["factor_code"]: r for r in _snapshot_records_aiqicha(conn, ent, day, routes)}
         for r in _snapshot_records_shcpe(conn, ent, day, routes):
             got[r["factor_code"]] = r
+        for r in _snapshot_records_tyc_supplement(ent, coverage_raw, routes):
+            got.setdefault(r["factor_code"], r)
         records: list[dict] = []
         for code in all_codes:
-            if not policy.has_source(code):
+            r = got.get(code)
+            if r is None and not policy.has_source(code):
                 # 这里包含三类，性质完全不同，必须分开计数：
                 #   l2_only       —— 已接入但第一层无计数（天眼查那 6 个），
                 #                    值由第二层取明细时回填，不是缺源也不是失败；
@@ -319,7 +380,6 @@ def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
                 else:
                     stats["no_source"] += 1
                 continue
-            r = got.get(code)
             if r is None:
                 # 区分「通道还挂着没接」与「接了但本轮真失败」：
                 # 前者是待办，记 no_source 并单独计数；后者才记 failed，

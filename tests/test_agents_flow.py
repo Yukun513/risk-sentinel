@@ -15,7 +15,7 @@ from src.subagents.normalizer.events import build_event
 from src.subagents.notifier import feishu
 from src.subagents.output import agent as output_agent
 from src.subagents.registrar import agent as registrar_agent
-from src.subagents.registrar import analyst
+from src.subagents.registrar import analyst, source_views
 
 ENT = {
     "name": "朗基地产集团有限公司", "credit_code": "915101006743279232",
@@ -145,6 +145,76 @@ class TestDailyFlow(unittest.TestCase):
             args, kwargs = m_reg.call_args
             self.assertEqual(kwargs["sources_ok"], ["aiqicha"])
             self.assertEqual(len(kwargs.get("events", args[2] if len(args) > 2 else [])), 1)
+
+
+class TestLayeredRegistration(unittest.TestCase):
+    def test_layered_views_to_t3_rows(self):
+        from src.subagents.collector import factor_store as store
+        conn = dbm.connect(":memory:")
+        try:
+            store.ensure_schema(conn)
+            # factor_change_queue + factor_detail 样例：11 有明细、32 仅计数、12 仅明细
+            conn.execute(
+                "INSERT INTO factor_change_queue(queue_id, detected_date, entity_name, credit_code,"
+                " factor_code, factor_name, change_type, prev_value, curr_value, delta, status)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("q11", "2026-12-30", "甲公司", "91510100TEST", "11", "经营异常", "value", "0", "1", 1, "fetched"),
+            )
+            conn.execute(
+                "INSERT INTO factor_detail(detail_id, queue_id, detected_date, entity_name, credit_code,"
+                " factor_code, source, source_item_id, publish_date, summary, source_url, plaintiff, defendant,"
+                " amount, confidence, is_latest, raw_json, created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("d11", "q11", "2026-12-30", "甲公司", "91510100TEST", "11", "aiqicha_detail", "i11",
+                 "2026-12-29", "通过登记的住所无法联系", "https://aiqicha.baidu.com/x", "", "",
+                 0, 80, "是", '{"extra":{"announcement_type":"经营异常"}}', "2026-12-30"),
+            )
+            conn.execute(
+                "INSERT INTO factor_change_queue(queue_id, detected_date, entity_name, credit_code,"
+                " factor_code, factor_name, change_type, prev_value, curr_value, delta, status)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("q32", "2026-12-30", "甲公司", "91510100TEST", "32", "对外投资", "value", "19", "20", 1, "no_detail"),
+            )
+            conn.execute(
+                "INSERT INTO factor_change_queue(queue_id, detected_date, entity_name, credit_code,"
+                " factor_code, factor_name, change_type, prev_value, curr_value, delta, status)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("q12", "2026-12-30", "乙公司", "91510100TEST2", "12", "严重违法失信", "value", "", "", None, "fetched"),
+            )
+            conn.execute(
+                "INSERT INTO factor_detail(detail_id, queue_id, detected_date, entity_name, credit_code,"
+                " factor_code, source, source_item_id, publish_date, summary, source_url, confidence, is_latest, raw_json, created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("d12", "q12", "2026-12-30", "乙公司", "91510100TEST2", "12", "tyc_detail", "i12",
+                 "2026-12-30", "列入严重违法失信名单", "https://tianyancha.com/x", 75, "是", "{}", "2026-12-30"),
+            )
+            conn.commit()
+            rows, events = source_views.build_layered_t3_rows(
+                source_views.fetch_factor_rows(conn, "2026-12-30"),
+                source_views.fetch_observations(conn, "2026-12-30"),
+                {}, "2026-12-30",
+            )
+            types = [(r.get("记录类型"), r.get("企业名称"), r.get("因子编号"), r.get("数据状态")) for r in rows]
+            self.assertIn(("因子增量", "甲公司", "11", "有明细"), types)
+            self.assertIn(("事件明细", "甲公司", "11", "有明细"), types)
+            self.assertIn(("因子增量", "甲公司", "32", "计数变动/明细待补"), types)
+            self.assertIn(("因子增量", "乙公司", "12", "仅明细提示"), types)
+            self.assertIn(("事件明细", "乙公司", "12", "有明细"), types)
+            self.assertEqual(len(events), 2)
+        finally:
+            conn.close()
+
+    def test_register_layered_mocked(self):
+        conn = dbm.connect(":memory:")
+        try:
+            with mock.patch.object(source_views, "fetch_factor_rows", return_value=[]), \
+                 mock.patch.object(source_views, "fetch_observations", return_value=[]), \
+                 mock.patch("src.subagents.notifier.feishu.replace_daily_t3_rows", return_value={"created": 1}) as m_t3:
+                res = source_views.register_layered(conn, {}, "2026-12-30", write_t2=False)
+            self.assertTrue(res["ok"])
+            self.assertTrue(m_t3.called)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
