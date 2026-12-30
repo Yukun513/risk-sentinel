@@ -542,3 +542,55 @@ class TestAiqichaPureRequestsAndRiskIntel(unittest.TestCase):
             with mock.patch.object(aiqicha_adapter, "fetch_risk_intel", return_value=day2_intel):
                 r3 = aiqicha_adapter.collect(cfg, [dict(ENT)], pace, conn=conn, today=day2)
             self.assertEqual(len(r3.items), 0, "同日重跑幂等，不重复产风险动态事件")
+
+
+class TestStockFreezeFieldMapping(unittest.TestCase):
+    """24 股权冻结字段映射回归：样本取自 /details/stockFreezeAjax 实测响应（2026-12-30，pid=48917359411380）。"""
+
+    REAL_ITEM = {
+        "beExecutedPerson": "邓茗文",
+        "detailUrl": "/Stockfreeze?pid=48917359411380&stockFreezeKey=a4435ff647044438cf0fefc9e11df927",
+        "equalityAmount": "205.5749万元人民币",
+        "notificationNumber": "(2020)川0106执恢747号之五",
+        "status": "冻结",
+        "stockFreezeKey": "a4435ff647044438cf0fefc9e11df927",
+        "type": "股权冻结",
+        "typeAndStatus": "股权冻结|冻结",
+    }
+
+    def test_summary_uses_real_fields(self):
+        s = aiqicha_adapter._item_summary("24", self.REAL_ITEM)
+        for part in ("邓茗文", "205.5749万元人民币", "冻结", "(2020)川0106执恢747号之五"):
+            self.assertIn(part, s)
+
+    def test_stale_keys_absent_from_real_response(self):
+        """旧实现依赖的三个键接口均不返回，这是 24 摘要全空的根因，必须留在回归里。"""
+        for stale in ("executor", "equityAmount", "freezeStartDate"):
+            self.assertNotIn(stale, self.REAL_ITEM)
+        self.assertTrue(aiqicha_adapter._item_summary("24", self.REAL_ITEM))
+
+    def test_item_key_prefers_stock_freeze_key(self):
+        self.assertEqual(aiqicha_adapter._item_key("24", self.REAL_ITEM), "a4435ff647044438cf0fefc9e11df927")
+
+    def test_item_key_stable_when_status_changes(self):
+        """状态冻结→解冻只改 status，主键不得漂移（否则会被误判为新增记录）。"""
+        unfrozen = dict(self.REAL_ITEM, status="解冻", typeAndStatus="股权冻结|解冻")
+        self.assertEqual(aiqicha_adapter._item_key("24", self.REAL_ITEM), aiqicha_adapter._item_key("24", unfrozen))
+
+    def test_dash_placeholder_dropped(self):
+        s = aiqicha_adapter._item_summary("24", {"beExecutedPerson": "-", "equalityAmount": "--",
+                                                  "status": "冻结", "notificationNumber": ""})
+        self.assertEqual(s, "冻结")
+
+
+class TestCookieSourceFallback(unittest.TestCase):
+    """CDP 不可用时必须 stop 掉 playwright，否则本地 profile 兜底会一起失效。"""
+
+    def test_cdp_connect_failure_stops_playwright(self):
+        fake_pw = mock.MagicMock()
+        fake_pw.start.return_value = fake_pw
+        fake_pw.chromium.connect_over_cdp.side_effect = RuntimeError("ECONNREFUSED")
+        with mock.patch("playwright.sync_api.sync_playwright", return_value=fake_pw):
+            with self.assertRaises(RuntimeError):
+                aiqicha_adapter.export_cookies_cdp("http://127.0.0.1:9222")
+        fake_pw.stop.assert_called_once()

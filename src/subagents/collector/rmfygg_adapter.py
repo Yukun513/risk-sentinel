@@ -61,9 +61,33 @@ NOTICE_GROUP = {
     "裁判文书（执行）": "litigation",
     "执行文书": "litigation",
     "执行公告": "litigation",
+    # 2026-12-30 实测新增：公告网把「执行」与「拍卖」合并成一个类型名，
+    # 与上面两个单类型名并存（成都中电投资实测出现 2 条）。
+    # 未收录时 25 司法拍卖会稳定零产出，且这些公告会被当噪声丢掉。
+    # 注意：该类型名下混杂两种内容——真拍卖处置与纯执行裁定，
+    # 不能只看类型名归 25，须按正文细分，见 _refine_notice_type()。
+    "执行文书、拍卖": "litigation",
     "拍卖公告": "litigation",
     "变卖公告": "litigation",
 }
+
+# 「执行文书、拍卖」合并类型名 → 按正文细分真实类型。
+# 实测同类型名下两种内容并存：
+#   1) 查封+评估+起拍价+拍卖裁定（成都中电投资 2026 川0108执3967号）→ 确为司法拍卖，归 25；
+#   2) 案外人执行异议裁定、中止执行（同企业 2024 川0108执异908号）→ 属执行裁定，归 20。
+# 若一律归 25，会把「中止执行」错报成「股权/资产被拍卖」，属实质性误判。
+_MERGED_NOTICE = "执行文书、拍卖"
+_AUCTION_BODY_HINTS = ("起拍价", "评估价", "变卖价", "司法拍卖网络平台", "拍卖公告", "公开拍卖")
+
+
+def _refine_notice_type(nt: str, content: str) -> str:
+    """把合并类型名按正文细分为可归因的标准类型；其他类型原样返回。"""
+    if nt != _MERGED_NOTICE:
+        return nt
+    body = content or ""
+    if any(k in body for k in _AUCTION_BODY_HINTS):
+        return "拍卖公告"
+    return "执行文书"
 
 
 def _post(body: dict) -> dict:
@@ -208,6 +232,10 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
             group = NOTICE_GROUP.get(nt)
             if not group:
                 continue  # 非监控类型跳过
+            # 合并类型名（执行文书、拍卖）按正文细分为真拍卖或执行裁定，
+            # 避免把「中止执行」的裁定错报成司法拍卖。
+            raw_nt = nt
+            nt = _refine_notice_type(nt, content)
             uid = it.get("uuid") or ""
             ncode = it.get("noticeCode") or ""
             real_case = _real_case_no(content, party)
@@ -232,6 +260,8 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                     raw_text=content,
                     extra={
                         "announcement_type": nt,
+                        # 平台原始类型名：合并类型被细分时，靠它回溯公告网真实口径
+                        "notice_type_raw": raw_nt,
                         "uuid": uid,
                         "notice_code": ncode,
                         "group": group,

@@ -199,13 +199,22 @@ def export_cookies_cdp(cdp_url: str) -> list[dict]:
     if not cdp_url:
         return []
     pw = sync_playwright().start()
-    browser = pw.chromium.connect_over_cdp(cdp_url)
+    browser = None
     try:
+        browser = pw.chromium.connect_over_cdp(cdp_url)
         if not browser.contexts:
             return []
         return browser.contexts[0].cookies()
     finally:
-        browser.close()
+        # connect_over_cdp 失败（CDP Chrome 未启动）时 browser 仍是 None，也必须 stop()：
+        # 否则 sync playwright 的事件循环残留在本进程，后续 export_cookies() 会抛
+        # 「using Playwright Sync API inside the asyncio loop」，导致本地 chrome profile
+        # 兜底一并失效、make_session 返回 None（CDP 未运行的环境中 100% 复现）。
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:  # noqa: BLE001
+                pass
         pw.stop()
 
 
@@ -519,7 +528,9 @@ def _short_diff_title(factor_short: str, before: str, after: str, name: str, lim
 
 
 def _item_key(code: str, item: dict) -> str:
-    for k in ("dataId", "filingInfoId", "id", "itemId", "stockId"):
+    # stockFreezeKey：24 股权冻结的稳定主键（实测字段）。缺它时退化为整条 JSON 哈希，
+    # 冻结状态由「冻结」变「解冻」会导致哈希漂移，被误判成一条新增记录。
+    for k in ("dataId", "filingInfoId", "id", "itemId", "stockId", "stockFreezeKey"):
         if item.get(k):
             return str(item[k])
     return hashlib.sha1(json.dumps(item, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -538,7 +549,17 @@ def _item_summary(code: str, item: dict) -> str:
         st = item.get("equalityPledgeStatusCode") or ""
         return f"出质人:{pledgor} 质权人:{pawnee} 状态:{st}".strip()
     if code == "24":
-        return " ".join(str(item.get(k)) for k in ("executor", "equityAmount", "freezeStartDate") if item.get(k))[:120]
+        # 2026-12-30 实测 /details/stockFreezeAjax 真实字段（pid=48917359411380，total=10）：
+        # beExecutedPerson / equalityAmount / status / notificationNumber / typeAndStatus。
+        # 旧实现取的 executor / equityAmount / freezeStartDate 三个键接口均不返回，
+        # 导致 24 号因子 summary 100% 为空（aqc_factor_items 存量 21 条全空）。
+        parts = [
+            _clean_val(item.get("beExecutedPerson")),
+            _clean_val(item.get("equalityAmount")),
+            _clean_val(item.get("status") or item.get("typeAndStatus")),
+            _clean_val(item.get("notificationNumber")),
+        ]
+        return " ".join(p for p in parts if p)[:120]
     if code == "17":
         parts = [_clean_val(item.get("caseNumber")), _clean_val(item.get("court")), _clean_val(item.get("date"))]
         return " ".join(p for p in parts if p)[:120]
