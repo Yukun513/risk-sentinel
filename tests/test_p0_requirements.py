@@ -123,6 +123,19 @@ class TestConfidenceAndFields(unittest.TestCase):
         self.assertEqual(t3["涉及人员"], "张三（法定代表人）")
         self.assertEqual(t3["涉及金额"], 1000000)
 
+    def test_tyc_invest_parser(self):
+        from src.subagents.collector import tyc_invest_adapter as inv
+        tables = [{
+            "head": ["序号", "被投资企业名称", "状态", "成立日期", "持股比例", "认缴出资额"],
+            "rows": [{"cells": ["1", "远吉朗融 宁波远吉朗融投资管理合伙企业（有限合伙）", "存续",
+                                "2015-11-19", "49.99%", "50000万元人民币"]}],
+        }]
+        items = inv._parse_invest_tables(tables, "朗基地产集团有限公司", "https://www.tianyancha.com/sinvest/1-2")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].extra["factor_code"], "32")
+        self.assertIn("宁波远吉朗融", items[0].raw_text)
+        self.assertAlmostEqual(items[0].amount, 500000000.0)
+
     def test_daily_t3_filters_backfill_and_keeps_event_date(self):
         old = self._ev(source="rmfygg", extra={"announcement_type": "裁判文书", "group": "litigation"})
         old["occur_date"] = "2025-04-10"

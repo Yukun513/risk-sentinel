@@ -86,7 +86,7 @@ class TestPolicyWiring(unittest.TestCase):
     def test_32_and_33_35_still_manual_or_count(self):
         self.assertTrue(policy.is_blocked("33"))
         self.assertTrue(policy.is_blocked("35"))
-        self.assertTrue(policy.is_count_only("32"))
+        self.assertFalse(policy.is_count_only("32"))
 
     def test_no_hardcoded_machine_paths(self):
         src = Path(shcpe.__file__).read_text(encoding="utf-8")

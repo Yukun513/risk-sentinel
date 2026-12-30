@@ -307,9 +307,9 @@ class TestPolicyClassification(unittest.TestCase):
     def test_kind_counts(self):
         self.assertEqual(len(policy.codes_by_kind(policy.KIND_SCALAR)), 8)
         self.assertEqual(len(policy.codes_by_kind(policy.KIND_ROSTER)), 2)
-        self.assertEqual(len(policy.codes_by_kind(policy.KIND_RECORDS)), 19)
+        self.assertEqual(len(policy.codes_by_kind(policy.KIND_RECORDS)), 20)
         self.assertEqual(len(policy.codes_by_kind(policy.KIND_SIGNAL)), 5)
-        self.assertEqual(len(policy.codes_by_kind(policy.KIND_COUNT)), 1)
+        self.assertEqual(len(policy.codes_by_kind(policy.KIND_COUNT)), 0)
 
     def test_scalar_and_roster_need_no_detail(self):
         """标量/名单型：前后值即完整信息，第二层不必外查。"""
@@ -344,17 +344,12 @@ class TestPolicyClassification(unittest.TestCase):
                              f"{code} 无解析分支，不应有明细来源")
             self.assertFalse(policy.needs_external_fetch(code), code)
 
-    def test_32_is_count_only_by_cost_benefit(self):
-        """32 对外投资：只留计数，不做明细（性价比判定）。
-
-        它 P2 且变动多为正常资本运作，逐条 diff 只会灌入「新设子公司」噪声；
-        保留计数已够判断资本扩张/收缩趋势。因此既不外查、也不产明细。
-        """
-        self.assertEqual(policy.detail_kind("32"), policy.KIND_COUNT)
-        self.assertTrue(policy.is_count_only("32"))
-        self.assertFalse(policy.is_self_detail("32"))
-        self.assertFalse(policy.needs_external_fetch("32"))
-        # 但仍应有值：能进 T1 数字列
+    def test_32_uses_tyc_invest_detail(self):
+        """32 对外投资：计数进 T1，增量时用天眼查 sinvest 补明细。"""
+        self.assertEqual(policy.detail_kind("32"), policy.KIND_RECORDS)
+        self.assertFalse(policy.is_count_only("32"))
+        self.assertTrue(policy.needs_external_fetch("32"))
+        self.assertEqual(policy.source_chain("32"), ("tyc_invest",))
         self.assertTrue(policy.has_source("32"))
         self.assertEqual(policy.value_mode("32"), "num")
 
@@ -979,7 +974,11 @@ class TestSourcePriority(unittest.TestCase):
         store.put_snapshot(self.conn, "2026-12-30", ENT, "33", 1)
         store.detect_changes(self.conn, "2026-12-30")
         cfg = {"watchlist_path": "", "routing": {}, "sources": {}, "pace": {}}
-        dl.fetch_day(cfg, self.conn, day="2026-12-30")
+        from unittest import mock
+        from src.subagents.collector.base import CollectResult
+        with mock.patch("src.subagents.collector.tyc_invest_adapter.collect",
+                        return_value=CollectResult("tyc_invest", [], "skipped", "test")):
+            dl.fetch_day(cfg, self.conn, day="2026-12-30")
         row = self.conn.execute(
             "SELECT 数据状态 FROM v_t3_daily WHERE 因子编号='33'").fetchone()
         self.assertEqual(row["数据状态"], "待核查")
@@ -990,7 +989,11 @@ class TestSourcePriority(unittest.TestCase):
         store.put_snapshot(self.conn, "2026-12-30", ENT, "32", 20)
         store.detect_changes(self.conn, "2026-12-30")
         cfg = {"watchlist_path": "", "routing": {}, "sources": {}, "pace": {}}
-        dl.fetch_day(cfg, self.conn, day="2026-12-30")
+        from unittest import mock
+        from src.subagents.collector.base import CollectResult
+        with mock.patch("src.subagents.collector.tyc_invest_adapter.collect",
+                        return_value=CollectResult("tyc_invest", [], "skipped", "test")):
+            dl.fetch_day(cfg, self.conn, day="2026-12-30")
         row = self.conn.execute(
             "SELECT 今日新增数, 数据状态 FROM v_t3_daily WHERE 因子编号='32'").fetchone()
         self.assertEqual(row["今日新增数"], 1)

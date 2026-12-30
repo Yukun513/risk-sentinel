@@ -110,9 +110,9 @@ _FACTOR_SPEC: dict[str, tuple[str, str, str, str, str]] = {
     "07": (KIND_ROSTER, "roster", COST_INLINE, "self", "董监高名单，diff 得新增/退出人员及职务"),
     "08": (KIND_ROSTER, "roster", COST_INLINE, "self", "股东名单，diff 得新进/退出股东及持股"),
     # ---- 仅计数型：有值但不下钻（性价比判定，见下方说明） ----
-    "32": (KIND_COUNT, "num", COST_INLINE, "",
-           "对外投资：P2 且变动多为正常资本运作，逐条 diff 只会灌入大量「新设子公司」噪声；"
-           "保留计数已够判断资本扩张/收缩趋势，不值得为此改造采集器去存名单"),
+    "32": (KIND_RECORDS, "num", COST_REUSE, "tyc_invest",
+           "对外投资：计数由爱企查/商业页提供；增量时通过天眼查 /sinvest 页面补被投资企业、"
+           "持股比例、认缴出资额、成立日期、状态等明细"),
     # ---- 条目流：必须逐条回源取金额/法院/原告/被告/标的 ----
     "11": (KIND_RECORDS, "num", COST_REUSE, "aiqicha_detail",
            "经营异常：需列入原因、决定机关、列入/移出日期"),
@@ -272,6 +272,7 @@ DETAIL_SOURCE_CHAIN: dict[str, tuple[str, ...]] = {
     "25": ("rmfygg",),          # 司法拍卖
     "26": ("pccz",),            # 破产 → 全国企业破产重整案件信息网
     "27": ("pccz",),
+    "32": ("tyc_invest",),
     "34": ("shcpe",),           # 商票逾期 → 上海票据交易所披露平台（月频未披露名单）
     "11": ("aiqicha_detail",),  # 工商公示口径
     "17": ("aiqicha_detail",),

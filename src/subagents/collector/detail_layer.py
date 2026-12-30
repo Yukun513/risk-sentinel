@@ -325,6 +325,8 @@ def _fetch_via_collect(conn, queue: dict, pace: PaceState, source: str, cfg: dic
         from src.subagents.collector import tyc_adapter as adp
     elif source == "shcpe":
         from src.subagents.collector import shcpe_adapter as adp
+    elif source == "tyc_invest":
+        from src.subagents.collector import tyc_invest_adapter as adp
     else:
         return []
 
