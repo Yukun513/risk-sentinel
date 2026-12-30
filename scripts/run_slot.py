@@ -124,6 +124,8 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
             return [
                 ("pipeline", cmd),
                 ("register-views", _py("register_layered.py", *common)),
+                # 按 routing.primary 收口 T1 主源计数（12/13/14/16 等 tyc 主源列的当日在册数）
+                ("t1_primary", _py("sync_t1_auto.py", *common)),
                 ("daily_card", _py("daily_card.py", *common)),
             ]
         # 08:30 旧链路收口：daily_diff 只算 diff 观测不写 T3（--no-t3）→ 核验 → 触发式补采（aiqicha_detail 带 --register 入表）

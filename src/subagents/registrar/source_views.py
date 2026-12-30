@@ -126,10 +126,10 @@ def build_layered_t3_rows(factor_rows: list[dict], observations: list[dict],
         status = _clean(fr.get("数据状态")) or ("有明细" if obs_list else "明细待补")
         if obs_list and status in ("明细待补", ""):
             status = "有明细"
-        if code == "12":
-            # 12 严重违法：无第一层计数，T1 不更新；T3 只做明细提示，不写今日新增数
-            delta = ""
-            status = "仅明细提示"
+        count_only = code == "13"
+        if count_only:
+            # 13 行政处罚：爱企查只有 tabs 计数，无明细可下钻；不能标成「明细待补/待核查」
+            status = "仅计数"
         links = []
         ev_dates = []
         for o, ev, ana in obs_list:
@@ -142,7 +142,10 @@ def build_layered_t3_rows(factor_rows: list[dict], observations: list[dict],
         if not summary:
             summary = f"{factor_name} 新增 {delta} 条"
         if not obs_list:
-            summary = f"{factor_name} 新增 {delta} 条（明细待补，已进入触发式补采）"
+            if count_only:
+                summary = f"{factor_name} 新增 {delta} 条（仅平台计数，无明细）"
+            else:
+                summary = f"{factor_name} 新增 {delta} 条（明细待补，已进入触发式补采）"
         rows.append({
             "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
             "今日状态": ["有新增"],
@@ -170,7 +173,7 @@ def build_layered_t3_rows(factor_rows: list[dict], observations: list[dict],
             })
             rows.append(t3)
 
-    # 只有明细、没有因子增量行的因子（如 12 严重违法 L2-only）：补一条因子提示行
+    # 只有明细、没有因子增量行的因子（如 L2-only / 缺 queue 的明细）：补一条因子提示行
     for (name, code), items in sorted(obs_groups.items()):
         if (name, code) in seen_factor_keys:
             continue

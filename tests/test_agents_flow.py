@@ -179,7 +179,13 @@ class TestLayeredRegistration(unittest.TestCase):
                 "INSERT INTO factor_change_queue(queue_id, detected_date, entity_name, credit_code,"
                 " factor_code, factor_name, change_type, prev_value, curr_value, delta, status)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                ("q12", "2026-12-30", "乙公司", "91510100TEST2", "12", "严重违法失信", "value", "", "", None, "fetched"),
+                ("q12", "2026-12-30", "乙公司", "91510100TEST2", "12", "严重违法失信", "value", "0", "1", 1, "fetched"),
+            )
+            conn.execute(
+                "INSERT INTO factor_change_queue(queue_id, detected_date, entity_name, credit_code,"
+                " factor_code, factor_name, change_type, prev_value, curr_value, delta, status)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                ("q13", "2026-12-30", "丙公司", "91510100TEST3", "13", "行政处罚", "value", "0", "2", 2, "manual"),
             )
             conn.execute(
                 "INSERT INTO factor_detail(detail_id, queue_id, detected_date, entity_name, credit_code,"
@@ -198,8 +204,17 @@ class TestLayeredRegistration(unittest.TestCase):
             self.assertIn(("因子增量", "甲公司", "11", "有明细"), types)
             self.assertIn(("事件明细", "甲公司", "11", "有明细"), types)
             self.assertIn(("因子增量", "甲公司", "32", "计数变动/明细待补"), types)
-            self.assertIn(("因子增量", "乙公司", "12", "仅明细提示"), types)
+            # 12 已接入爱企查第一层计数：按普通 records 因子登记，不再强行清空今日新增数
+            self.assertIn(("因子增量", "乙公司", "12", "有明细"), types)
             self.assertIn(("事件明细", "乙公司", "12", "有明细"), types)
+            r12 = next(r for r in rows if r.get("记录类型") == "因子增量" and r.get("企业名称") == "乙公司")
+            self.assertEqual(r12.get("今日新增数"), 1)
+            # 13 行政处罚仅平台计数：标「仅计数」，不写成明细待补/待核查
+            self.assertIn(("因子增量", "丙公司", "13", "仅计数"), types)
+            r13 = next(r for r in rows if r.get("企业名称") == "丙公司")
+            self.assertEqual(r13.get("今日新增数"), 2)
+            self.assertIn("仅平台计数", r13.get("事件摘要", ""))
+            self.assertNotIn("触发式补采", r13.get("事件摘要", ""))
             self.assertEqual(len(events), 2)
         finally:
             conn.close()

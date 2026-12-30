@@ -299,7 +299,7 @@ class TestSlotsAndManualIngest(unittest.TestCase):
             # 新链路开关：开启后 diff-card 不再跑旧脚本，避免重复写 T2/T3
             layered = dict(s, cfg={"layered_registration": True})
             lc = [n for n, _ in mod._slot_commands("diff-card", args, layered)]
-            self.assertEqual(lc, ["pipeline", "register-views", "daily_card"])
+            self.assertEqual(lc, ["pipeline", "register-views", "t1_primary", "daily_card"])
             self.assertEqual([n for n, _ in mod._slot_commands("pipeline", args, s)], ["pipeline"])
             self.assertEqual([n for n, _ in mod._slot_commands("register-views", args, s)], ["register-views"])
 
