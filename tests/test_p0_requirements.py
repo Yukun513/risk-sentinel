@@ -108,6 +108,21 @@ class TestConfidenceAndFields(unittest.TestCase):
         self.assertIn("置信度", by_code["20"])
         self.assertIn("19", by_code)
 
+    def test_analysis_carries_amount_latest_and_persons(self):
+        ev = self._ev(extra={"announcement_type": "执行文书", "group": "litigation",
+                             "plaintiff": "某银行", "defendant": ENT["name"],
+                             "execution_target": "100 万元", "amount": 1000000,
+                             "related_persons": "张三（法定代表人）"})
+        enriched = registrar_agent.enrich_event(ev, ENT, {})
+        ana = enriched["detail"]["analysis"]
+        self.assertEqual(ana["is_latest"], "是")
+        self.assertEqual(ana["related_persons"], "张三（法定代表人）")
+        self.assertEqual(ana["amount"], 1000000)
+        t3 = feishu.event_to_t3(enriched, ENT)
+        self.assertEqual(t3["是否最新公开"], "是")
+        self.assertEqual(t3["涉及人员"], "张三（法定代表人）")
+        self.assertEqual(t3["涉及金额"], 1000000)
+
     def test_daily_t3_filters_backfill_and_keeps_event_date(self):
         old = self._ev(source="rmfygg", extra={"announcement_type": "裁判文书", "group": "litigation"})
         old["occur_date"] = "2025-04-10"

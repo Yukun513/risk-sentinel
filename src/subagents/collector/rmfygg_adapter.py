@@ -236,6 +236,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                         "notice_code": ncode,
                         "group": group,
                         "tosend_people": party,
+                        "related_persons": party,
                         **_party_fields(f"{party} {content}"),
                     },
                 )

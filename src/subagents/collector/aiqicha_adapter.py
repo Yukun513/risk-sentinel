@@ -809,7 +809,9 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                                    "factor_code": code, "before": str(prev_stock), "after": str(total),
                                    "plaintiff": _clean_val(item_by_key.get(k, {}).get("plaintiff") or item_by_key.get(k, {}).get("applicant") or ""),
                                    "defendant": _clean_val(item_by_key.get(k, {}).get("defendant") or item_by_key.get(k, {}).get("respondent") or item_by_key.get(k, {}).get("beExecutedPerson") or item_by_key.get(k, {}).get("executedPerson") or ""),
-                                   "execution_target": _clean_val(item_by_key.get(k, {}).get("executionTarget") or item_by_key.get(k, {}).get("amount") or "")},
+                                   "execution_target": _clean_val(item_by_key.get(k, {}).get("executionTarget") or item_by_key.get(k, {}).get("amount") or ""),
+                                   "related_persons": _clean_val(item_by_key.get(k, {}).get("legalPerson") or item_by_key.get(k, {}).get("personName") or ""),
+                                   "asset": _clean_val(item_by_key.get(k, {}).get("asset") or item_by_key.get(k, {}).get("标的物") or "")},
                         ))
                     for old_k in known_keys - set(cur_keys.keys()):
                         conn.execute(

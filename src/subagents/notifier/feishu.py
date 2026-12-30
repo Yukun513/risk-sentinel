@@ -40,13 +40,16 @@ def _canonical_factor_labels(ev: dict) -> tuple[str, str]:
 T2_FIELDS = {
     "事件ID", "企业名称", "统一社会信用代码", "主体类别", "与我方关系", "当前存续状态",
     "事件日期", "事件一级", "事件二级", "事件摘要", "变动前", "变动后", "严重度",
-    "案号/文号", "法院/机关", "涉及金额", "涉及资产", "原告/申请人", "被告/被申请人", "执行标的",
+    "案号/文号", "法院/机关", "涉及金额", "涉及资产", "涉及人员", "是否最新公开",
+    "原告/申请人", "被告/被申请人", "执行标的",
     "置信度", "对我方影响", "建议动作", "处置状态",
     "原文链接", "关联项目/资产包", "责任跟进人", "备注",
 }
 T3_FIELDS = {
     "日期", "新增日期", "今日状态", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
-    "因子编号", "今日新增数", "事件日期", "变动前", "变动后", "严重度", "法院/机关", "原告/申请人", "被告/被申请人", "执行标的", "置信度",
+    "因子编号", "今日新增数", "事件日期", "变动前", "变动后", "严重度", "法院/机关",
+    "涉及金额", "涉及资产", "涉及人员", "是否最新公开",
+    "原告/申请人", "被告/被申请人", "执行标的", "置信度",
     "对我方影响", "建议动作", "处置状态", "备注", "原文链接",
 }
 T6_FIELDS = {
@@ -208,6 +211,15 @@ def _join(v) -> str:
     return "" if v is None else str(v)
 
 
+def _analysis_fields(ev: dict) -> dict:
+    a = _analysis(ev)
+    return {
+        "是否最新公开": a.get("is_latest") or "",
+        "涉及人员": a.get("related_persons") or "",
+        "涉及资产": a.get("asset") or "",
+    }
+
+
 def _party_fields(ev: dict) -> dict:
     extra = ((ev.get("detail") or {}).get("extra") or {}) if isinstance(ev.get("detail"), dict) else {}
     plaintiff = extra.get("plaintiff") or extra.get("applicant") or _join(extra.get("applicants"))
@@ -261,7 +273,7 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
         "严重度": ev["level"],
         "案号/文号": ev.get("case_no") or "",
         "法院/机关": ev.get("court") or "",
-        **_party_fields(ev),
+        **_party_fields(ev), **_analysis_fields(ev),
         "置信度": int(ev.get("confidence") or 0) if ev.get("confidence") is not None else "",
         "对我方影响": impact,
         "建议动作": action,
@@ -269,8 +281,14 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
         "原文链接": ev.get("source_url") or "",
         "备注": remark,
     }
-    if ev.get("amount") is not None:
-        rec["涉及金额"] = float(ev["amount"])
+    amt = ev.get("amount")
+    if amt is None:
+        amt = _analysis(ev).get("amount")
+    if amt not in (None, ""):
+        try:
+            rec["涉及金额"] = float(str(amt).replace(",", "").replace("元", ""))
+        except (TypeError, ValueError):
+            pass
     return _clean(rec, T2_FIELDS)
 
 
@@ -293,7 +311,7 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
         "变动后": str(extra.get("after") or ""),
         "严重度": ev["level"] if ev["level"] in SEVERITIES else "P2",
         "法院/机关": ev.get("court") or "",
-        **_party_fields(ev),
+        **_party_fields(ev), **_analysis_fields(ev),
         "置信度": int(ev.get("confidence") or 0) if ev.get("confidence") is not None else "",
         "对我方影响": impact,
         "建议动作": action,
@@ -301,6 +319,14 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
         "原文链接": ev.get("source_url") or "",
         "备注": f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}",
     }
+    amt = ev.get("amount")
+    if amt is None:
+        amt = _analysis(ev).get("amount")
+    if amt not in (None, ""):
+        try:
+            rec["涉及金额"] = float(str(amt).replace(",", "").replace("元", ""))
+        except (TypeError, ValueError):
+            pass
     return _clean(rec, T3_FIELDS)
 
 
@@ -379,7 +405,7 @@ def _extra_item_to_t3_rec(it: dict, day: str) -> dict | None:
         "处置状态": "待确认",
         "备注": str(it.get("备注") or "主源计数diff"),
         "原文链接": str(it.get("原文链接") or ""),
-        "事件日期": f"{day} 00:00",
+        "事件日期": f"{day} 00:00", "是否最新公开": "是",
         "今日状态": ["有新增"],
     }
     return _clean(rec, T3_FIELDS | {"今日状态"})
@@ -478,9 +504,13 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
             "严重度": sevs[0] if sevs else ("P2" if not items else "P2"),
             "法院/机关": _merged("法院/机关"),
             "涉及资产": _merged("涉及资产"),
+            "涉及人员": _merged("涉及人员"),
+            "是否最新公开": ("是" if any(_t(r, "是否最新公开") == "是" for r in recs) else
+                         ("否" if any(_t(r, "是否最新公开") == "否" for r in recs) else "待核")),
             "原告/申请人": _merged("原告/申请人"),
             "被告/被申请人": _merged("被告/被申请人"),
             "执行标的": _merged("执行标的"),
+            "涉及金额": max((float(r.get("涉及金额")) for r in recs if r.get("涉及金额") not in (None, "")), default=""),
             "置信度": max(confs) if confs else "",
             "原文链接": "；".join(dict.fromkeys(
                 [*(_t(r, "原文链接") for r in recs if _t(r, "原文链接")),
