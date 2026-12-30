@@ -296,6 +296,12 @@ class TestSlotsAndManualIngest(unittest.TestCase):
             self.assertEqual(dc, ["daily_diff", "verify_daily", "supplement", "t1_primary", "register_t3", "daily_card"])
             dd_cmd = next(c for n, c in mod._slot_commands("diff-card", args, s) if n == "daily_diff")
             self.assertIn("--no-t3", " ".join(dd_cmd))
+            # 新链路开关：开启后 diff-card 不再跑旧脚本，避免重复写 T2/T3
+            layered = dict(s, cfg={"layered_registration": True})
+            lc = [n for n, _ in mod._slot_commands("diff-card", args, layered)]
+            self.assertEqual(lc, ["pipeline", "register-views", "daily_card"])
+            self.assertEqual([n for n, _ in mod._slot_commands("pipeline", args, s)], ["pipeline"])
+            self.assertEqual([n for n, _ in mod._slot_commands("register-views", args, s)], ["register-views"])
 
 
 if __name__ == "__main__":

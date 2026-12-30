@@ -110,8 +110,9 @@ def _print_human(out: dict) -> None:
     if s:
         print("\n[落库结果]")
         print(f"  表一 factor_snapshot      {s['snapshot_rows']} 行"
-              f"（ok {s['snapshot_ok']} / failed {s['snapshot_failed']} / "
-              f"no_source {s['snapshot_no_source']} / empty_source {s.get('snapshot_empty', 0)}）")
+              f"（ok {s['snapshot_ok']} / baseline {s.get('snapshot_baseline', 0)} / "
+              f"failed {s['snapshot_failed']} / no_source {s['snapshot_no_source']} / "
+              f"empty_source {s.get('snapshot_empty', 0)}）")
         print(f"  表二 factor_change_queue  {s['queue_rows']} 行"
               f"（待处理 {s['queue_pending']}）")
         print(f"  表三 factor_detail        {s['detail_rows']} 行")

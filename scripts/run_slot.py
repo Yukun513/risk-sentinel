@@ -115,7 +115,18 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
         # 登记层：从 v_t3_daily / v_source_observations 写 T2/T3/T1
         return [("register-views", _py("register_layered.py", *common))]
     if slot == "diff-card":
-        # 08:30 收口：daily_diff 只算 diff 观测不写 T3（--no-t3）→ 核验 → 触发式补采（aiqicha_detail 带 --register 入表）
+        # 新登记链路开关：config 里 layered_registration=true 时走「三层采集视图 → 分层登记」，
+        # 避免与旧 daily_diff/register_daily_summary 同时写 T2/T3 造成重复；未开启时保持旧链路。
+        if (s.get("cfg") or {}).get("layered_registration"):
+            cmd = [PY, "-X", "utf8", "-m", "src.subagents.collector.pipeline", "--layer", "all"]
+            if args.config:
+                cmd += ["--config", args.config]
+            return [
+                ("pipeline", cmd),
+                ("register-views", _py("register_layered.py", *common)),
+                ("daily_card", _py("daily_card.py", *common)),
+            ]
+        # 08:30 旧链路收口：daily_diff 只算 diff 观测不写 T3（--no-t3）→ 核验 → 触发式补采（aiqicha_detail 带 --register 入表）
         # → T1 严格按 routing.primary 收口 → registrar 唯一合并重建 T3（本地新事件+计数diff）→ 每日唯一一张卡片。
         # 去掉 sync_t3_to_t2（T2 已由 registrar 写明细，避免再把公司级汇总行转回 T2 造成汇总/明细混杂）。
         return [

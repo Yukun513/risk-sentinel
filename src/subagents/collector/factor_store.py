@@ -794,6 +794,8 @@ def summary(conn, day: str) -> dict:
         "snapshot_rows": _c("SELECT COUNT(*) FROM factor_snapshot WHERE snapshot_date=?", day),
         "snapshot_ok": _c(
             "SELECT COUNT(*) FROM factor_snapshot WHERE snapshot_date=? AND status='ok'", day),
+        "snapshot_baseline": _c(
+            "SELECT COUNT(*) FROM factor_snapshot WHERE snapshot_date=? AND status='baseline'", day),
         "snapshot_no_source": _c(
             "SELECT COUNT(*) FROM factor_snapshot WHERE snapshot_date=? AND status='no_source'", day),
         "snapshot_failed": _c(

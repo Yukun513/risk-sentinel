@@ -27,6 +27,11 @@ Register-DailySlot "RiskMonitorRmfygg" "rmfygg" "01:40"
 Register-DailySlot "RiskMonitorTycCounts" "tyc-counts" "02:10"
 Register-DailySlot "RiskMonitorRetry" "retry" "05:30"
 
+# 月频：票交所《信用信息未披露名单》（因子 34）。每月 12 日 06:00 跑一次；脚本幂等，名单未更新时不会重复写库。
+$shcpeCmd = "cmd.exe /c `"$bat`" shcpe --jitter $jitter"
+& schtasks.exe /Create /SC MONTHLY /D 12 /ST 06:00 /TN "RiskMonitorShcpe" /TR $shcpeCmd /F | Out-Null
+Write-Host "registered RiskMonitorShcpe monthly 12 06:00 -> shcpe"
+
 # 08:30 diff-card：计数 diff 观测(--no-t3) → 核验 → 补采 → T1 主源收口 → registrar 唯一重建合并 T3 → 每日唯一一张卡片
 $daily = Get-ScheduledTask -TaskName "RiskMonitorDaily" -ErrorAction SilentlyContinue
 if ($daily) {
