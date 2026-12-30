@@ -100,11 +100,13 @@ class TestConfidenceAndFields(unittest.TestCase):
             extra={"announcement_type": "裁判文书", "group": "litigation", "plaintiff": "某公司"},
         ), ENT), ENT, {})
         rows = feishu.build_merged_t3_rows([ev1, ev2], {ENT["name"]: ENT}, "2026-12-29")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["原告/申请人"], "某银行、某公司")
-        self.assertEqual(rows[0]["执行标的"], "100 万元")
-        self.assertEqual(rows[0]["法院/机关"], "某法院、另一法院")
-        self.assertIn("置信度", rows[0])
+        self.assertEqual(len(rows), 2)
+        by_code = {r["因子编号"]: r for r in rows}
+        self.assertIn("20", by_code)
+        self.assertEqual(by_code["20"]["原告/申请人"], "某银行")
+        self.assertEqual(by_code["20"]["执行标的"], "100 万元")
+        self.assertIn("置信度", by_code["20"])
+        self.assertIn("19", by_code)
 
     def test_daily_t3_filters_backfill_and_keeps_event_date(self):
         old = self._ev(source="rmfygg", extra={"announcement_type": "裁判文书", "group": "litigation"})

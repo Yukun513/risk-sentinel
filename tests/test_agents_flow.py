@@ -59,13 +59,14 @@ class TestRegistrar(unittest.TestCase):
 
     def test_build_daily_t3_rows_aggregate_and_no_new(self):
         evs = [_event(source_id="a1"), _event(source_id="a2", title="另一笔冻结")]
-        rows = feishu.build_daily_t3_rows(evs, {ENT["name"]: ENT}, "2026-12-29")
+        rows = feishu.build_merged_t3_rows(evs, {ENT["name"]: ENT}, "2026-12-29")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["企业名称"], ENT["name"])
         self.assertEqual(rows[0]["今日状态"], ["有新增"])
-        self.assertIn("当日多项新增（2项）", rows[0]["事件二级"])
+        self.assertEqual(rows[0]["因子编号"], "24")
+        self.assertIn("24 股权冻结", rows[0]["事件二级"])
         self.assertEqual(rows[0]["新增日期"], "2026-12-29 00:00")
-        empty = feishu.build_daily_t3_rows([], {}, "2026-12-29")
+        empty = feishu.build_merged_t3_rows([], {}, "2026-12-29")
         self.assertEqual(len(empty), 1)
         self.assertEqual(empty[0]["企业名称"], "今日无任何公司新增")
         self.assertEqual(empty[0]["今日状态"], ["今日无新增"])

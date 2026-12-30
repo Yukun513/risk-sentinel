@@ -42,3 +42,4 @@ data/locks/
 data/collect_handoff/
 data/last_*.json
 data/today_count_diff.json
+data/t2_archive_*.json

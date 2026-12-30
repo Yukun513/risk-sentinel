@@ -190,6 +190,7 @@ def main():
                     "日期": now, "新增日期": f"{today} 00:00", "企业名称": name, "统一社会信用代码": c.get("credit_code") or "",
                     "事件一级": [category_for(lid)], "事件二级": NAME[lid],
                     "事件摘要": f"{NAME[lid]} 新增 {new - old} 条（{old} → {new}）",
+                    "因子编号": lid[1:], "今日新增数": new - old,
                     "变动前": str(old), "变动后": str(new), "严重度": [severity_for(lid)],
                     "对我方影响": "待补我方关系后判断", "建议动作": "核实明细并评估对我方债权/担保/项目的影响",
                     "处置状态": ["待确认"], "备注": f"计数对比 {snaps[-1].stem}（计数变动，明细待补）",

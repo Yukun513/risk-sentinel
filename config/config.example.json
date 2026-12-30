@@ -63,5 +63,6 @@
   },
   "routing": {},
   "factor_weights_path": "config/factor_weights.json",
-  "t3_max_age_days": 7
+  "t3_max_age_days": 7,
+  "t2_retention_days": 30
 }

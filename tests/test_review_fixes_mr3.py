@@ -304,10 +304,13 @@ class TestRound2ReviewBlockers(unittest.TestCase):
                 )
             self.assertTrue(res["ok"], res.get("errors"))
             mine = [r for r in captured if r.get("企业名称") == ENT["name"]]
-            self.assertEqual(len(mine), 1, "同一公司只能聚合为一行，不得被 daily_diff 拆行或覆盖")
-            self.assertEqual(mine[0]["今日状态"], ["有新增"])
-            self.assertIn("12", mine[0]["事件摘要"])
-            self.assertTrue("终本" in mine[0]["事件摘要"] or "项" in mine[0]["事件二级"], mine[0])
+            self.assertEqual(len(mine), 2, "同一公司按因子拆行：18 计数增量 + 23 明细事件")
+            by_code = {r.get("因子编号"): r for r in mine}
+            self.assertIn("18", by_code)
+            self.assertIn("23", by_code)
+            self.assertEqual(by_code["18"]["今日状态"], ["有新增"])
+            self.assertIn("12", by_code["18"]["事件摘要"])
+            self.assertTrue("终本" in by_code["23"]["事件摘要"], by_code["23"])
 
     def test_t1_primary_counts_override_not_cross_max(self):
         from src.subagents.notifier import t1 as t1_mod

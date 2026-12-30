@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import date, timedelta
 from pathlib import Path
 
 from src.common.timeutil import now_iso
@@ -45,7 +46,7 @@ T2_FIELDS = {
 }
 T3_FIELDS = {
     "日期", "新增日期", "今日状态", "企业名称", "统一社会信用代码", "事件一级", "事件二级", "事件摘要",
-    "事件日期", "变动前", "变动后", "严重度", "法院/机关", "原告/申请人", "被告/被申请人", "执行标的", "置信度",
+    "因子编号", "今日新增数", "事件日期", "变动前", "变动后", "严重度", "法院/机关", "原告/申请人", "被告/被申请人", "执行标的", "置信度",
     "对我方影响", "建议动作", "处置状态", "备注", "原文链接",
 }
 T6_FIELDS = {
@@ -367,6 +368,8 @@ def _extra_item_to_t3_rec(it: dict, day: str) -> dict | None:
         "统一社会信用代码": str(it.get("统一社会信用代码") or ""),
         "事件一级": _t3_category(cat_v),
         "事件二级": str(it.get("事件二级") or "计数变动"),
+        "因子编号": str(it.get("因子编号") or ""),
+        "今日新增数": int(it.get("新增数量") or 0),
         "事件摘要": str(it.get("事件摘要") or "")[:900],
         "变动前": str(it.get("变动前") or ""), "变动后": str(it.get("变动后") or ""),
         "严重度": sev_v if sev_v in SEVERITIES else "P2",
@@ -383,33 +386,59 @@ def _extra_item_to_t3_rec(it: dict, day: str) -> dict | None:
 
 def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None = None,
                          day: str = "", extra_items: list[dict] | None = None) -> list[dict]:
-    """registrar 唯一 T3 口径：本地明细事件 + daily_diff 计数diff 统一先展开为单条 T3 记录，再按公司聚合成一行。"""
+    """T3 每日新增：以 T1/主源计数增量为驱动，按「企业 × 因子」一行。
+
+    - 计数增量行（daily_diff 产出）决定今天哪些因子增加；
+    - 同企业同因子下，把本轮新采集到的明细事件合并进摘要、当事人、执行标的、原文链接；
+    - 没有明细时保留「新增 N 条，明细待补」，并带主源链接，供触发式补采；
+    - 无任何增量时写一行「今日无任何公司新增」。
+    """
     entity_map = entity_map or {}
     day = day or now_iso()[:10]
     order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
-    by_comp: dict[str, list[dict]] = {}
+    groups: dict[tuple[str, str], dict] = {}
+
+    def _ensure(name: str, code: str) -> dict:
+        return groups.setdefault((name, code), {"events": [], "items": []})
 
     for ev in events or []:
         if isinstance(ev.get("detail_json"), str) and "detail" not in ev:
             ev = _row_to_event(ev)
         name = ev.get("entity_name") or ""
-        if not name:
+        f = parse_factor(ev.get("subcategory") or "")
+        if not name or f is None:
             continue
         rec = event_to_t3(ev, entity_map.get(name) or {})
-        rec.update({"日期": f"{day} 00:00", "新增日期": f"{day} 00:00", "今日状态": ["有新增"]})
-        by_comp.setdefault(name, []).append(rec)
+        rec.update({"日期": f"{day} 00:00", "新增日期": f"{day} 00:00"})
+        _ensure(name, f.code)["events"].append(rec)
 
     for it in extra_items or []:
         rec = _extra_item_to_t3_rec(it, day)
-        if rec:
-            by_comp.setdefault(rec["企业名称"], []).append(rec)
+        if not rec:
+            continue
+        f = parse_factor(it.get("事件二级") or "")
+        code = f.code if f is not None else str(it.get("因子编号") or "")
+        if not code:
+            continue
+        _ensure(rec["企业名称"], code)["items"].append(it)
 
     rows: list[dict] = []
-    for name in sorted(by_comp):
-        recs = by_comp[name]
-        if len(recs) == 1:
-            rows.append(_clean(recs[0], T3_FIELDS))
-            continue
+    for (name, code), g in sorted(groups.items()):
+        recs = g["events"]
+        items = g["items"]
+        f = parse_factor(code)
+        factor_name = f.name if f is not None else (str(items[0].get("事件二级") or "") if items else code)
+        delta = 0
+        for it in items:
+            try:
+                delta += int(it.get("新增数量") or it.get("今日新增数") or 0)
+            except (TypeError, ValueError):
+                pass
+        if not delta and recs:
+            delta = len(recs)
+        sevs = sorted((str(r.get("严重度") or "P2") for r in recs), key=lambda x: order.get(x, 9))
+        summaries = [str(r.get("事件摘要") or "") for r in recs if r.get("事件摘要")]
+
         def _t(r: dict, k: str) -> str:
             v = r.get(k)
             return v[0] if isinstance(v, list) and v else str(v or "")
@@ -418,12 +447,17 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
             vals = list(dict.fromkeys(_t(r, k) for r in recs if _t(r, k)))
             return sep.join(vals)[:400]
 
-        cats = [_t(r, "事件一级") or "其他" for r in recs]
-        sevs = sorted((_t(r, "严重度") or "P2" for r in recs), key=lambda x: order.get(x, 9))
-        summaries = [str(r.get("事件摘要") or "") for r in recs if r.get("事件摘要")]
-        impacts = list(dict.fromkeys(_t(r, "对我方影响") for r in recs if _t(r, "对我方影响")))
-        actions = list(dict.fromkeys(_t(r, "建议动作") for r in recs if _t(r, "建议动作")))
-        cc = next((str(r.get("统一社会信用代码") or "") for r in recs if r.get("统一社会信用代码")), "")
+        item_summaries = [str(it.get("事件摘要") or "") for it in items if it.get("事件摘要")]
+        if summaries:
+            prefix = f"{factor_name} 新增 {delta} 条：" if delta else f"{factor_name}："
+            summary = prefix + "；".join(f"{i + 1}) {x}" for i, x in enumerate(summaries))
+        elif item_summaries:
+            summary = "；".join(item_summaries) + "（明细待补，已进入触发式补采）"
+        elif items:
+            summary = f"{factor_name} 新增 {delta} 条（明细待补，已进入触发式补采）"
+        else:
+            summary = f"{factor_name} 新增 {delta} 条"
+        summary = summary[:900]
         confs = []
         for r in recs:
             try:
@@ -431,24 +465,31 @@ def build_merged_t3_rows(events: list[dict], entity_map: dict[str, dict] | None 
                     confs.append(int(float(r.get("置信度"))))
             except (TypeError, ValueError):
                 pass
-        rows.append(_clean({
+        rec = {
             "日期": f"{day} 00:00", "新增日期": f"{day} 00:00",
-            "企业名称": name, "统一社会信用代码": cc,
-            "今日状态": ["有新增"],
-            "事件一级": [_t3_category(cats[0]) if len(set(cats)) == 1 else "其他"],
-            "事件二级": f"当日多项新增（{len(recs)}项）",
-            "事件摘要": "；".join(f"{i + 1}) {s}" for i, s in enumerate(summaries))[:900],
-            "严重度": sevs[0] if sevs else "P2",
-            "事件日期": next((_t(r, "事件日期") for r in recs if _t(r, "事件日期")), ""),
+            "今日状态": ["有新增"], "企业名称": name,
+            "统一社会信用代码": next((str(r.get("统一社会信用代码") or "") for r in recs if r.get("统一社会信用代码")), ""),
+            "因子编号": code, "今日新增数": delta,
+            "事件一级": [_t3_category(str(recs[0].get("事件一级") or "其他"))] if recs else ["其他"],
+            "事件二级": factor_name,
+            "事件摘要": summary,
+            "事件日期": next((_t(r, "事件日期") for r in recs if _t(r, "事件日期")), f"{day} 00:00"),
+            "严重度": sevs[0] if sevs else ("P2" if not items else "P2"),
             "法院/机关": _merged("法院/机关"),
             "原告/申请人": _merged("原告/申请人"),
             "被告/被申请人": _merged("被告/被申请人"),
             "执行标的": _merged("执行标的"),
             "置信度": max(confs) if confs else "",
-            "原文链接": _merged("原文链接", "；"),
-            "对我方影响": "；".join(impacts)[:400], "建议动作": "；".join(actions)[:400],
-            "处置状态": "待确认", "备注": f"registrar 统一合并：当日新增 {len(recs)} 项（公司级汇总）",
-        }, T3_FIELDS))
+            "原文链接": "；".join(dict.fromkeys(
+                [*(_t(r, "原文链接") for r in recs if _t(r, "原文链接")),
+                 *(str(it.get("原文链接") or "") for it in items if it.get("原文链接"))]
+            ))[:1000],
+            "对我方影响": "；".join(dict.fromkeys(_t(r, "对我方影响") for r in recs if _t(r, "对我方影响")))[:400],
+            "建议动作": "；".join(dict.fromkeys(_t(r, "建议动作") for r in recs if _t(r, "建议动作")))[:400],
+            "处置状态": "待确认",
+            "备注": f"T1/主源计数增量驱动；{'有明细' if recs else '明细待补'}；来源 diff {day}",
+        }
+        rows.append(_clean(rec, T3_FIELDS))
 
     if not rows:
         rows.append({
@@ -679,6 +720,17 @@ def sync_events(conn, cfg: dict, limit: int = 200, to: str = "t2", only_norm_key
         rows = _unsynced_by_keys(conn, key_list, table_id=table)[:limit] if limit else _unsynced_by_keys(conn, key_list, table_id=table)
     else:
         rows = unsynced_events(conn, limit, table_id=table)
+    if not rows:
+        return {"ok": True, "created": 0, "deduped": 0, "table": to}
+
+    # T2 是「近一个月异常事件月集合」：超过保留期的事件不再写入 T2（历史仍在 SQLite）。
+    if to == "t2":
+        try:
+            days = max(1, int(cfg.get("t2_retention_days", 30)))
+            cutoff = (date.today() - timedelta(days=days)).isoformat()
+            rows = [r for r in rows if not r.get("occur_date") or str(r.get("occur_date"))[:10] >= cutoff]
+        except Exception:  # noqa: BLE001
+            pass
     if not rows:
         return {"ok": True, "created": 0, "deduped": 0, "table": to}
 
