@@ -146,7 +146,17 @@ SELECT
   d.confidence             AS confidence,
   d.is_latest              AS is_latest,
   d.data_status            AS data_status,
-  d.detected_date          AS collected_date
+  d.detected_date          AS collected_date,
+  -- 平台原始公告类型（rmfygg.announcement_type；无则空串），供登记侧按公告口径调置信度
+  CASE WHEN json_valid(d.raw_json)
+       THEN COALESCE(json_extract(d.raw_json, '$.extra.announcement_type'), '')
+       ELSE '' END         AS notice_type,
+  -- 口径标记：20/25 来自 rmfygg 属公告口径近似，登记侧据此降档
+  CASE
+    WHEN d.source = 'rmfygg' AND d.factor_code IN ('20','25') THEN '公告口径近似'
+    WHEN d.source IN ('rmfygg','pccz') THEN '官方源'
+    ELSE '商业源'
+  END                      AS caliber
 FROM factor_detail d;
 
 CREATE VIEW IF NOT EXISTS v_t3_daily AS

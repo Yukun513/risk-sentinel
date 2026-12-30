@@ -980,6 +980,23 @@ class TestSourcePriority(unittest.TestCase):
             "SELECT 数据状态 FROM v_t3_daily WHERE 因子编号='33'").fetchone()
         self.assertEqual(row["数据状态"], "待核查")
 
+    def test_view_has_notice_type_and_caliber(self):
+        """v_source_observations 带 notice_type / caliber，供登记侧按口径调置信度。"""
+        cols = [r[1] for r in self.conn.execute(
+            "PRAGMA table_info(v_source_observations)")]
+        self.assertIn("notice_type", cols)
+        self.assertIn("caliber", cols)
+        self.conn.execute(
+            "INSERT INTO factor_detail(detail_id, queue_id, detected_date, entity_name,"
+            " factor_code, source, source_item_id, source_url, summary, raw_json, created_at)"
+            " VALUES('d9','q9','2026-12-30',?, '20','rmfygg','s9','https://x','测试执行文书',?, 'x')",
+            (ENT, '{"extra":{"announcement_type":"执行文书"}}'))
+        row = self.conn.execute(
+            "SELECT notice_type, caliber FROM v_source_observations WHERE source_id='d9'"
+        ).fetchone()
+        self.assertEqual(row["notice_type"], "执行文书")
+        self.assertEqual(row["caliber"], "公告口径近似")
+
     def test_factor16_no_xunjia_mismatch(self):
         """16 抽查检查不得再映射到天眼查「询价评估」表（2026-12-30 撤错配）。"""
         from src.subagents.collector import factor_policy as policy
