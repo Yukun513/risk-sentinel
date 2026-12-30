@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 const MAT = "D:/risk-sentinel/.sheet-materials/20261230_115522/t4_source_table.json";
 const data = JSON.parse(readFileSync(MAT, "utf-8"));
-const [factorId, factorName, covered, source, queryKind, example, api, note] = data.headers;
+const [factorId, factorName, covered, primary, extra, queryKind, example, api, note] = data.headers;
 
 const headerRow = data.headers.map((h) => ({ v: h, style: "th" }));
 const bodyRows = data.rows.map((r, i) => {
@@ -25,6 +25,7 @@ const summaryRow = [
   { v: null },
   { v: null },
   { v: null },
+  { v: null },
 ];
 
 export default {
@@ -40,9 +41,9 @@ export default {
         sum: { bold: true, fill: "#D9E2F3", color: "#1F3864", align: "center", valign: "center", border: "thin" },
         sumNote: { fill: "#D9E2F3", color: "#1F3864", align: "left", valign: "center", border: "thin" },
       },
-      columns: { A: 8, B: 20, C: 12, D: 24, E: 22, F: 62, G: 36, H: 34 },
+      columns: { A: 8, B: 20, C: 12, D: 18, E: 24, F: 22, G: 62, H: 36, I: 34 },
       freeze: { rows: 1, cols: 1 },
-      filter: `A1:H${lastDataRow}`,
+      filter: `A1:I${lastDataRow}`,
       validations: [{ range: `C2:C${lastDataRow}`, list: ["是", "部分", "否"] }],
       conditionalFormats: [
         { range: `C2:C${lastDataRow}`, op: "==", value: "是", style: { fill: "#C6EFCE", color: "#006100", bold: true } },
