@@ -67,13 +67,13 @@ class TestReport(unittest.TestCase):
         ev = data.sort_events(data.dedupe(data.filter_window(t2, "2026-12-21", "2026-12-27")))
         md = report.build_report(t1, t2, ev, "2026-12-21", "2026-12-27", "2026-12-29 10:45",
                                  chart_dashboard="reports/charts/a.png", chart_panorama="reports/charts/b.png")
-        for key in ("## 一、本周结论与全景", "### 本周风险一图看懂", "## 二、公司逐一说明",
-                    "### 1. 测试公司｜P1｜本周新增 2 起",
-                    "## 三、持续跟踪与数据说明", "## 四、本周概览总表与明细", "## 附表 A"):
+        for key in ("## 一、本周总览", "### 本周风险一图看懂", "## 二、逐家企业新增事件",
+                    "### 1. 测试公司｜P1｜本周新增 2 起", "## 三、持续跟踪与数据说明"):
             self.assertIn(key, md)
         self.assertIn("P1 1 起、P2 1 起、P0 0 起", md)
         self.assertIn("核心高风险新增", md)
         self.assertNotIn("下周行动计划", md)
+        self.assertNotIn("对我方影响", md)
         self.assertIn("https://example.com/a", md)
 
     def test_charts_render(self):

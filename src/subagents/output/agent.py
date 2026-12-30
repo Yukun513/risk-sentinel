@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 
 from src.common.timeutil import now_cst
@@ -49,28 +50,58 @@ def fetch_t3_today(cfg: dict, day: str | None = None) -> list[dict]:
     return [r for r in out if _as_text(r.get("日期"))[:10] == day]
 
 
+def _clean_summary(summary: str, factor: str) -> str:
+    s = (summary or "").strip()
+    for prefix in (f"{factor} 新增", factor):
+        if s.startswith(prefix):
+            s = s[len(prefix):].lstrip(" ：:，,")
+            break
+    s = re.sub(r"^\d+\s*条\s*[:：]?\s*", "", s)
+    if "明细待补" in s:
+        return "明细待补，已触发补采"
+    return s
+
+
+def _first_url(s: str) -> str:
+    s = (s or "").strip().split("；")[0].split(";")[0]
+    m = re.search(r"\((https?://[^)\s]+)\)", s)
+    if m:
+        return m.group(1)
+    m = re.search(r"https?://[^\s；;，,]+", s)
+    return m.group(0) if m else ""
+
+
 def build_daily_card(rows: list[dict], day: str | None = None, ledger_url: str = "") -> dict:
     day = day or now_cst().strftime("%Y-%m-%d")
     news = [r for r in rows if "有新增" in _as_text(r.get("今日状态"))]
     if news:
-        lines = []
+        groups: dict[str, list[dict]] = {}
         for r in news:
-            sev = _as_text(r.get("严重度"))
-            bits = [f"**{_as_text(r.get('企业名称'))}**｜{sev}", _as_text(r.get("事件摘要"))]
-            for k, label in (("事件日期", "事件日期"), ("原告/申请人", "原告/申请人"), ("执行标的", "执行标的"),
-                             ("法院/机关", "法院"), ("置信度", "置信度")):
-                v = _as_text(r.get(k))
-                if v:
-                    bits.append(f"{label}：{v}")
-            bits.append(f"新增日期：{_as_text(r.get('新增日期'))[:10]}")
-            lines.append("\n".join(bits))
-        md = "\n\n".join(lines)
-        title = f"企业风险日报 · {day}｜{len(news)} 家公司有新增"
+            groups.setdefault(_as_text(r.get("企业名称")) or "未识别企业", []).append(r)
+        blocks = []
+        for company, items in groups.items():
+            lines = [f"**{company}**"]
+            for r in items:
+                factor = _as_text(r.get("事件二级")) or _as_text(r.get("因子编号")) or "异常因子"
+                delta = _as_text(r.get("今日新增数"))
+                head = f"- 因子：{factor}" + (f"（+{delta}）" if delta and delta != "0" else "")
+                lines.append(head)
+                summary = _clean_summary(_as_text(r.get("事件摘要")), factor)
+                if summary:
+                    lines.append(f"  摘要：{summary}")
+                link = _first_url(_as_text(r.get("原文链接")))
+                if link:
+                    lines.append(f"  [原文]({link})")
+            blocks.append("\n".join(lines))
+        md = "\n\n".join(blocks)
+        title = f"企业风险日报 · {day}｜{len(groups)} 家公司有新增"
         template = "red"
+        companies = len(groups)
     else:
         md = "今日无任何公司新增。"
         title = f"企业风险日报 · {day}"
         template = "green"
+        companies = 0
     if ledger_url:
         md = f"{md}\n\n[查看完整台账]({ledger_url})"
     card = {
@@ -78,7 +109,7 @@ def build_daily_card(rows: list[dict], day: str | None = None, ledger_url: str =
         "header": {"title": {"tag": "plain_text", "content": title}, "template": template},
         "elements": [{"tag": "markdown", "content": md}],
     }
-    return {"title": title, "markdown": md, "card": card, "companies": len(news),
+    return {"title": title, "markdown": md, "card": card, "companies": companies,
             "no_new": not news, "day": day, "ledger_url": ledger_url}
 
 
