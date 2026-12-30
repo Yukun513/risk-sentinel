@@ -74,13 +74,19 @@ _WIRED = frozenset({
     # aiqicha 工商快照 / 明细接口（当前生产在用）
     "01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
     "11", "17", "18", "24", "28", "32",
+    # 爱企查免费接口补的 4 个空因子（2026-12-30 接入）：
+    #   12 严重违法失信 /detail/illegalAjax、14 欠税公告 /c/overduetaxsAjax、
+    #   16 抽查检查 /c/randominspectionAjax + /c/doublecheckupAjax（计数与明细均有）、
+    #   13 行政处罚 /details/penaltiesAjax 仅给 tabs 计数（明细被登录配额墙拦截，KIND_COUNT）。
+    "12", "13", "14", "16",
     # rmfygg 法院公告网 / pccz 破产网（当前生产在用）
     "19", "20", "25", "26", "27",
     # tyc_adapter：天眼查明细页，parse_tables 已有对应表头分支的 5 个因子。
-    # 注意只加「解析器真的能出条」的，13/15/16/29/30/31 虽有页面但无解析分支
-    # （16 曾错配「询价评估」表，2026-12-30 已撤映射），
-    # 加了会让队列里堆满永远取不到明细的空任务，故不加（见 TYC_NO_PARSER）。
-    "12", "14", "21", "22", "23",
+    # 注意只加「解析器真的能出条」的，15/29/30/31 虽有页面但无解析分支；
+    # 16 曾错配「询价评估」表（2026-12-30 撤映射），现已改由爱企查接口供给，
+    # 不再走天眼查。其余无解析分支的加了会让队列堆满取不到明细的空任务（见 TYC_NO_PARSER）。
+    "21", "22", "23",
+    # 12/14 仍以天眼查为回退源（见 DETAIL_SOURCE_CHAIN），主源已是爱企查。
     # shcpe 上海票据交易所《信用信息未披露名单》（月频官方名单，2026-12-30 接入）。
     "34",
 })
@@ -88,7 +94,9 @@ _WIRED = frozenset({
 # 有天眼查页面、但 parse_tables 尚无对应表头分支的因子。
 # 按决策不接采集：队列照常产生（说明确实有增量），明细标「待补」。
 # 这批是后续补解析的待办清单，不应被误认为「无风险」。
-TYC_NO_PARSER = frozenset({"13", "15", "16", "29", "30", "31"})
+# 13 保留在此：天眼查无解析分支、爱企查明细也被配额墙拦住，两层都取不到明细；
+# 计数已由爱企查 tabs 计数补进第一层，值形态改 KIND_COUNT，不发起外查。
+TYC_NO_PARSER = frozenset({"13", "15", "29", "30", "31"})
 
 # ---------------------------------------------------------------- 因子归类
 
@@ -116,16 +124,20 @@ _FACTOR_SPEC: dict[str, tuple[str, str, str, str, str]] = {
     # ---- 条目流：必须逐条回源取金额/法院/原告/被告/标的 ----
     "11": (KIND_RECORDS, "num", COST_REUSE, "aiqicha_detail",
            "经营异常：需列入原因、决定机关、列入/移出日期"),
-    "12": (KIND_RECORDS, "num", COST_BROWSER, "tyc",
-           "严重违法失信：需失信事由、列入机关、信用修复情况"),
-    "13": (KIND_RECORDS, "num", COST_BROWSER, "tyc_detail",
-           "行政处罚：需处罚决定书文号、事由、金额、机关"),
-    "14": (KIND_RECORDS, "num", COST_BROWSER, "tyc",
-           "欠税公告：需税种、欠税余额、发布机关"),
+    "12": (KIND_RECORDS, "num", COST_REUSE, "aiqicha_detail",
+           "严重违法失信：需列入原因、列入机关、移出日期；"
+           "爱企查 /detail/illegalAjax 免费接口给计数+明细（天眼查回退）"),
+    "13": (KIND_COUNT, "num", COST_REUSE, "",
+           "行政处罚：爱企查 /details/penaltiesAjax 仅给 tabs 条数（含历史行政处罚），"
+           "明细被登录配额墙(limitForward)拦截，无可下钻条目"),
+    "14": (KIND_RECORDS, "num", COST_REUSE, "aiqicha_detail",
+           "欠税公告：需税种、欠税余额、发布机关；"
+           "爱企查 /c/overduetaxsAjax 免费接口给计数+明细（天眼查回退）"),
     "15": (KIND_RECORDS, "num", COST_BROWSER, "tyc_detail",
            "欠薪劳动争议：需案由、仲裁机构、涉案金额"),
-    "16": (KIND_RECORDS, "num", COST_BROWSER, "tyc_detail",
-           "抽查检查：需检查实施机关、检查结果、后续处理；"
+    "16": (KIND_RECORDS, "num", COST_REUSE, "aiqicha_detail",
+           "抽查检查：爱企查 /c/randominspectionAjax（抽查检查）+ "
+           "/c/doublecheckupAjax（双随机抽检，检查结果在详情页）；"
            "天眼查无抽查检查表头分支，2026-12-30 撤询价评估错配映射"),
     "17": (KIND_RECORDS, "num", COST_REUSE, "aiqicha_detail",
            "立案信息：需案号、法院、原告、被告"),
@@ -222,14 +234,14 @@ NO_SOURCE_CODES: frozenset[str] = frozenset(
 # 现统一按「第二层专属」处理：第一层记 no_source + 说明，计数由第二层回填。
 _COLLECTOR: dict[str, str] = {
     **{c: "aiqicha" for c in ("01", "02", "03", "04", "05", "06", "07", "08", "09", "10",
-                              "11", "17", "18", "24", "28", "32")},
+                              "11", "12", "13", "14", "16", "17", "18", "24", "28", "32")},
     # 票交所月频名单：第一层读本地已匹配结果（shcpe_entity_hit）给 0/1，
     # 网络刷新由月频任务（shcpe_adapter.refresh_monthly）负责，不在每日快照里抓。
     "34": "shcpe",
 }
 
 # 第一层能真正取到值的因子 = 登记了第一层采集器 且 该来源确实给数。
-# 12/14/16/21/22/23 虽已接入 tyc_adapter，但天眼查只给明细列表、不给计数，
+# 21/22/23 虽已接入 tyc_adapter，但天眼查只给明细列表、不给计数，
 # 故不在 _COLLECTOR 里，也就不进此集合——第一层对它们如实记 no_source，
 # 由第二层在计数变化时取明细补上。
 COLLECTIBLE_CODES: frozenset[str] = frozenset(
@@ -238,8 +250,8 @@ COLLECTIBLE_CODES: frozenset[str] = frozenset(
 
 # 一致性自检：三组必须互斥且并集为全集 35。
 # 「有值」= 第一层有采集器；「待接入」= 有通道没接入；「无源」= 什么都没有。
-# 注意第 4 类：已接入但第一层无值（tyc 那 6 个），它们既不在有值组，
-# 也不在待接入组（因为已接入），必须单列，否则并集会缺 6 个。
+# 注意第 4 类：已接入但第一层无值（tyc 的 21/22/23），它们既不在有值组，
+# 也不在待接入组（因为已接入），必须单列，否则并集会缺这 3 个。
 L2_ONLY_CODES: frozenset[str] = frozenset(
     c for c in _WIRED if c not in COLLECTIBLE_CODES and _COST[c] != COST_NONE
 )
@@ -279,9 +291,10 @@ DETAIL_SOURCE_CHAIN: dict[str, tuple[str, ...]] = {
     "18": ("aiqicha_detail",),
     "24": ("aiqicha_detail",),
     "28": ("aiqicha_detail",),
-    # 无官方自动接口的，商业源兜底，取不到即「待核」
-    "12": ("tyc",),             # 严重违法失信
-    "14": ("tyc",),             # 欠税公告
+    "16": ("aiqicha_detail",),  # 抽查检查 + 双随机抽检（爱企查免费接口；天眼查无解析分支）
+    # 爱企查免费接口优先，取不到再回退天眼查（商业源兜底，取不到即「待核」）
+    "12": ("aiqicha_detail", "tyc"),  # 严重违法失信
+    "14": ("aiqicha_detail", "tyc"),  # 欠税公告
     "21": ("tyc",),             # 失信被执行人（执行网需验证码）
     "22": ("tyc",),             # 限制高消费
     "23": ("tyc",),             # 终本案件
@@ -377,7 +390,7 @@ def needs_external_fetch(code: str) -> bool:
     3. 当前确实登记了明细来源（TYC_NO_PARSER 那类返回空串，表示暂不可得）。
 
     第 3 条是「有没有通道」与「通道通不通」的区别：只剩能力判定而不看当前
-    是否有解析器，会让 13/15/29/30/31 每轮都去抓一遍再失败，
+    是否有解析器，会让 15/29/30/31 每轮都去抓一遍再失败，
     把失败率刷高、把真实故障淹没。
     """
     if not KIND_NEEDS_DETAIL.get(detail_kind(code), False):

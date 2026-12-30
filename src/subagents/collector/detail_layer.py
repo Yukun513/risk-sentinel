@@ -8,7 +8,8 @@
 - 只读框架侧模块（routing/factors/normalizer.build_event），不修改任何框架文件。
 
 抓取分工（见 factor_policy.detail_source_of）：
-- aiqicha_detail：复用 aiqicha_adapter 的会话与 /details/*Ajax 免费明细接口（11/17/18/24/28）；
+- aiqicha_detail：复用 aiqicha_adapter 的会话与爱企查免费明细接口
+  （11/12/14/16/17/18/24/28；16 聚合抽查检查与双随机抽检两个接口）；
 - pccz        ：复用 pccz_adapter.collect（26/27），产出已带案号/经办法院/当事人；
 - rmfygg      ：复用 rmfygg_adapter.collect（19/20/25），产出已带案号/法院/当事人/涉及资产。
 
@@ -40,13 +41,17 @@ from src.subagents.collector import factor_store as store  # noqa: E402
 from src.subagents.collector import aiqicha_adapter as aqc  # noqa: E402
 from src.subagents.normalizer.events import build_event  # noqa: E402
 
-# aiqicha 明细接口映射（与 aiqicha_adapter.STOCK_LIST_SPECS 一一对应）
-_AQC_ENDPOINTS = {
-    "11": "abnormalAjax",
-    "24": "stockFreezeAjax",
-    "28": "equityPledgeAjax",
-    "17": "filinginfoAjax",
-    "18": "opennoticeAjax",
+# aiqicha 明细接口映射（与 aiqicha_adapter.STOCK_LIST_SPECS 一一对应；值为完整接口路径元组，
+# 因路径前缀随接口而异：/details/、/c/、/detail/）。13 行政处罚仅计数、无明细，不在此表。
+_AQC_PATHS = {
+    "11": ("/details/abnormalAjax",),
+    "24": ("/details/stockFreezeAjax",),
+    "28": ("/details/equityPledgeAjax",),
+    "17": ("/details/filinginfoAjax",),
+    "18": ("/details/opennoticeAjax",),
+    "12": ("/detail/illegalAjax",),
+    "14": ("/c/overduetaxsAjax",),
+    "16": ("/c/randominspectionAjax", "/c/doublecheckupAjax"),
 }
 
 # 爱企查列表项字段在不同接口下命名不一致，用候选键容错取值，取不到就留空，绝不猜
@@ -56,6 +61,26 @@ _AQC_FIELD_CANDIDATES = {
         "publish_date": ("enterDate", "putDate", "createTime"),
         "case_no": ("decisionNo", "caseNo"),
         "summary": ("putReason", "abnormalReason", "reason"),
+    },
+    "12": {
+        # /detail/illegalAjax 实测列：enterDate / enterReason / authority /
+        # leaveDate / leaveReason / leaveAuthority
+        "court": ("authority",),
+        "publish_date": ("enterDate",),
+    },
+    "14": {
+        # /c/overduetaxsAjax 实测列：taxpayerNum / taxType / overdueAmount /
+        # taxBureau / date
+        "court": ("taxBureau",),
+        "case_no": ("taxpayerNum",),
+        "publish_date": ("date",),
+        "execution_target": ("overdueAmount",),
+    },
+    "16": {
+        # 抽查检查：inspectionDate / inspectionType / inspectionResult / inspectionAuthority
+        # 双随机抽检：insDate / insauth / raninsPlaneName / raninsTypeName（结果在详情页补充）
+        "court": ("inspectionAuthority", "insauth"),
+        "publish_date": ("inspectionDate", "insDate"),
     },
     "24": {
         # 2026-12-30 实测 /details/stockFreezeAjax 仅返回 8 个字段：
@@ -120,6 +145,17 @@ def _amount_of(*texts) -> float | None:
             continue
         return v * 10000 if m.group(2) else v
     return None
+
+
+def _to_number(v) -> float | None:
+    """纯数字串（如欠税余额 '12345.67'）转 float；非数字返回 None，绝不填 0。"""
+    s = _clean(v).replace(",", "").replace("，", "")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
 
 
 def _pace_from_cfg(cfg: dict, conn=None, day: str = "") -> PaceState:
@@ -191,7 +227,8 @@ def _map_aqc_item(code: str, item: dict, pid: str) -> dict:
         "defendant": _pick(item, cand.get("defendant", ())),
         "execution_target": execution_target,
         "asset_desc": _pick(item, cand.get("asset_desc", ())),
-        "amount": _amount_of(execution_target) or _amount_of(_clean(item.get("equalityAmount"))),
+        "amount": (_amount_of(execution_target) or _to_number(execution_target)
+                   or _amount_of(_clean(item.get("equalityAmount")))),
         "publish_date": _pick(item, cand.get("publish_date", ()))[:10],
         "occur_date": _pick(item, cand.get("publish_date", ()))[:10],
         "confidence": 80,
@@ -217,20 +254,25 @@ def _aqc_pid(conn, sess, name: str, cache: dict) -> str:
 
 
 def _fetch_aiqicha(conn, queue: dict, sess, pid_cache: dict) -> list[dict]:
-    """按索引抓爱企查明细；只取该因子对应的列表接口。"""
+    """按索引抓爱企查明细；只取该因子对应的列表接口（16 聚合两个接口）。"""
     if sess is None:
         return []
     code = queue["factor_code"]
-    endpoint = _AQC_ENDPOINTS.get(code)
-    if not endpoint:
+    paths = _AQC_PATHS.get(code)
+    if not paths:
         return []
     name = queue["entity_name"]
     pid = _aqc_pid(conn, sess, name, pid_cache)
     if not pid:
         return []
-    # 11/24/28/17/18 均为免费明细接口，免签名头（与 aiqicha_adapter.collect 内调用一致）
-    items = aqc.fetch_module_pages(sess, pid, f"/details/{endpoint}", need_sign=False, max_pages=5)
-    return [_map_aqc_item(code, it, pid) for it in items if isinstance(it, dict)]
+    items: list[dict] = []
+    for path in paths:
+        # 均为免费明细接口，免签名头（与 aiqicha_adapter.collect 内调用一致）
+        got = aqc.fetch_module_pages(sess, pid, path, need_sign=False, max_pages=5)
+        if code == "16":
+            got = aqc.inflate_xunjian_items(sess, pid, code, got)
+        items.extend(x for x in got if isinstance(x, dict))
+    return [_map_aqc_item(code, it, pid) for it in items]
 
 
 # ---------------------------------------------------------------- 本地变动即明细
@@ -365,7 +407,7 @@ def fetch_day(cfg: dict, conn, day: str = "", limit: int = 200,
     pace = _pace_from_cfg(cfg, conn=conn, day=day)
     # 只有真要回源抓的因子才建浏览器会话；self / count-only / 无源 一律不用浏览器
     needs_aqc = any(
-        q["factor_code"] in _AQC_ENDPOINTS and policy.needs_external_fetch(q["factor_code"])
+        q["factor_code"] in _AQC_PATHS and policy.needs_external_fetch(q["factor_code"])
         for q in queue
     )
     sess = None

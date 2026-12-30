@@ -7,8 +7,9 @@
 - 无自动源的因子写 status='no_source'，绝不写 0。
 
 取值来源（按适配器划分）：
-- aiqicha  ：01–09 工商字段/名单、10 经营状态、11/17/18/24/28/32 明细接口 total；
-- 其余因子（12–16、19–23、25–27、29–31、33–35）当前主流水线无稳定适配器，
+- aiqicha  ：01–09 工商字段/名单、10 经营状态、11/12/14/16/17/18/24/28/32 明细接口
+  total（16 为抽查检查+双随机两个接口合计）、13 行政处罚 tabs 计数；
+- 其余因子（15、19–23、25–27、29–31、33–35）当前主流水线无稳定适配器，
   统一标 no_source 占位，待 tyc_adapter / pccz 明细接入后在此处补 num 分支。
 """
 from __future__ import annotations
@@ -28,8 +29,9 @@ from src.subagents.collector import factor_policy as policy  # noqa: E402
 from src.subagents.collector import factor_store as store  # noqa: E402
 from src.subagents.verifier import routing as rt  # noqa: E402
 
-# aqc_factor_base 的因子 → 快照取数（存量明细接口 total）
-_AQC_STOCK_CODES = ("11", "24", "28", "32")
+# aqc_factor_base 的因子 → 快照取数（存量明细接口 total / tabs 计数）
+# 11/24/28/32 存量类 + 17/18/12/14/16 明细 total + 13 行政处罚 tabs 计数（2026-12-30 接入）。
+_AQC_STOCK_CODES = ("11", "24", "28", "32", "17", "18", "12", "13", "14", "16")
 
 # aqc_biz_snapshot 的列 → 因子（01–09）
 _BIZ_TEXT_MAP = {
@@ -211,7 +213,7 @@ def _snapshot_records_aiqicha(conn, entity: dict, day: str,
             rows = []
         for code, total in rows:
             c = str(code).zfill(2)
-            if c in _AQC_STOCK_CODES or c in ("17", "18"):
+            if c in _AQC_STOCK_CODES:
                 recs.append(_mk(c, int(total or 0), "num"))
     return recs
 
