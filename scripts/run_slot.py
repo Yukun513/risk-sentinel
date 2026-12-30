@@ -105,6 +105,15 @@ def _slot_commands(slot: str, args, s: dict) -> list[tuple[str, list[str]]]:
         # 月频：票交所《信用信息未披露名单》整份下载 + 主体匹配（因子 34）。
         # 幂等，可高频调用；建议每月 12–16 日之间跑一次（名单通常 10 日后发布）。
         return [("shcpe", _py("collect_shcpe.py", *common))]
+    if slot == "pipeline":
+        # 新三层链路：第一层快照 + 第二层按 queue 抓明细（只写 SQLite；不写飞书）
+        cmd = [PY, "-X", "utf8", "-m", "src.subagents.collector.pipeline", "--layer", "all"]
+        if args.config:
+            cmd += ["--config", args.config]
+        return [("pipeline", cmd)]
+    if slot == "register-views":
+        # 登记层：从 v_t3_daily / v_source_observations 写 T2/T3/T1
+        return [("register-views", _py("register_layered.py", *common))]
     if slot == "diff-card":
         # 08:30 收口：daily_diff 只算 diff 观测不写 T3（--no-t3）→ 核验 → 触发式补采（aiqicha_detail 带 --register 入表）
         # → T1 严格按 routing.primary 收口 → registrar 唯一合并重建 T3（本地新事件+计数diff）→ 每日唯一一张卡片。
