@@ -164,5 +164,41 @@ class TestConfidenceAndFields(unittest.TestCase):
         self.assertIn("置信度", rows[0])
 
 
+class TestEmptySource(unittest.TestCase):
+    def test_empty_source_not_failed_and_no_diff(self):
+        from src.subagents.collector import factor_store as store, snapshot_layer
+        conn = dbm.connect(":memory:")
+        try:
+            store.ensure_schema(conn)
+            store.ensure_upstream_tables(conn)
+            conn.execute(
+                "INSERT INTO aqc_biz_snapshot(entity_name, credit_code, pid, ent_name, reg_addr, scope,"
+                " reg_capital, paidin_capital, legal_person, directors, shareholders, suspect_holder, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("甲公司", "91510100000000000X", "p1", "甲公司", "地址", "经营范围", "1000万",
+                 "", "张三", "[]", '["股东甲"]', "", "2026-12-30"),
+            )
+            conn.commit()
+            cfg = {"watchlist_path": "", "routing": {}, "sources": {}, "pace": {}, "raw_dir": ""}
+            import tempfile, json
+            from pathlib import Path
+            with tempfile.TemporaryDirectory() as td:
+                wl = Path(td) / "e.json"
+                wl.write_text(json.dumps([{"name": "甲公司", "credit_code": "91510100000000000X", "status": "active"}], ensure_ascii=False), encoding="utf-8")
+                cfg["watchlist_path"] = str(wl)
+                st = snapshot_layer.collect_day(cfg, conn, day="2026-12-30")
+            self.assertGreaterEqual(st["empty_source"], 2)
+            for code in ("05", "07"):
+                row = conn.execute("SELECT value_num, value_text, status FROM factor_snapshot WHERE factor_code=? AND entity_name='甲公司'", (code,)).fetchone()
+                self.assertEqual(row["status"], "empty_source")
+                self.assertIsNone(row["value_num"])
+                self.assertEqual(row["value_text"], "")
+            # 空值不产 queue
+            store.detect_changes(conn, "2026-12-30")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM factor_change_queue WHERE factor_code IN ('05','07')").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

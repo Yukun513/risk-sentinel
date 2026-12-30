@@ -85,6 +85,7 @@ def _print_human(out: dict) -> None:
     if l1:
         print("\n[第一层 存量快照 → 表一]")
         print(f"  主体 {l1['entities']} 个 / 取到值 {l1['ok']} 项 / "
+              f"源字段为空 {l1.get('empty_source', 0)} 项 / "
               f"第二层专属 {l1.get('l2_only', 0)} 项 / "
               f"无自动源 {l1['no_source']} 项 / 通道待接入 {l1.get('pending_wiring', 0)} 项 / "
               f"取数失败 {l1['failed']} 项")
@@ -110,7 +111,7 @@ def _print_human(out: dict) -> None:
         print("\n[落库结果]")
         print(f"  表一 factor_snapshot      {s['snapshot_rows']} 行"
               f"（ok {s['snapshot_ok']} / failed {s['snapshot_failed']} / "
-              f"no_source {s['snapshot_no_source']}）")
+              f"no_source {s['snapshot_no_source']} / empty_source {s.get('snapshot_empty', 0)}）")
         print(f"  表二 factor_change_queue  {s['queue_rows']} 行"
               f"（待处理 {s['queue_pending']}）")
         print(f"  表三 factor_detail        {s['detail_rows']} 行")

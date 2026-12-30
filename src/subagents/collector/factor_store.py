@@ -212,6 +212,7 @@ FROM factor_change_queue q;
 STATUS_OK = "ok"
 STATUS_BASELINE = "baseline"
 STATUS_NO_SOURCE = "no_source"
+STATUS_EMPTY_SOURCE = "empty_source"
 STATUS_FAILED = "failed"
 
 # 表二状态取值
@@ -797,6 +798,8 @@ def summary(conn, day: str) -> dict:
             "SELECT COUNT(*) FROM factor_snapshot WHERE snapshot_date=? AND status='no_source'", day),
         "snapshot_failed": _c(
             "SELECT COUNT(*) FROM factor_snapshot WHERE snapshot_date=? AND status='failed'", day),
+        "snapshot_empty": _c(
+            "SELECT COUNT(*) FROM factor_snapshot WHERE snapshot_date=? AND status='empty_source'", day),
         "queue_rows": _c("SELECT COUNT(*) FROM factor_change_queue WHERE detected_date=?", day),
         "queue_pending": _c(
             "SELECT COUNT(*) FROM factor_change_queue WHERE detected_date=? AND status='pending'", day),

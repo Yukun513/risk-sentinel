@@ -158,6 +158,17 @@ def _snapshot_records_aiqicha(conn, entity: dict, day: str,
                            if snap.get("pid") else ""),
         }
 
+    def _empty(code: str, kind: str, field: str) -> dict:
+        return {
+            "entity_name": name, "credit_code": entity.get("credit_code") or "",
+            "factor_code": code, "value": None, "kind": kind,
+            "status": store.STATUS_EMPTY_SOURCE, "primary_source": _primary_of(code, routes),
+            "confidence": 80,
+            "source_url": (f"https://aiqicha.baidu.com/company_detail_{snap['pid']}"
+                           if snap.get("pid") else ""),
+            "meta": {"note": f"上游字段为空（{field}），非采集失败"},
+        }
+
     # 01–09 文本/集合
     for code, field in _BIZ_TEXT_MAP.items():
         if not biz:
@@ -165,6 +176,8 @@ def _snapshot_records_aiqicha(conn, entity: dict, day: str,
         v = biz.get(field) or ""
         if v:
             recs.append(_mk(code, v, "text"))
+        else:
+            recs.append(_empty(code, "text", field))
     if biz:
         try:
             directors = json.loads(biz.get("directors") or "[]")
@@ -172,12 +185,16 @@ def _snapshot_records_aiqicha(conn, entity: dict, day: str,
             directors = []
         if directors:
             recs.append(_mk("07", "|".join(sorted(directors)), "roster"))
+        else:
+            recs.append(_empty("07", "roster", "directors"))
         try:
             holders = json.loads(biz.get("shareholders") or "[]")
         except Exception:
             holders = []
         if holders:
             recs.append(_mk("08", "|".join(sorted(holders)), "roster"))
+        else:
+            recs.append(_empty("08", "roster", "shareholders"))
 
     # 10 经营状态
     if snap.get("open_status"):
@@ -333,7 +350,7 @@ def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
     prev_snap = store.load_snapshot(conn, prev_day) if prev_day else {}
 
     stats = {"day": day, "entities": len(entities), "ok": 0, "no_source": 0,
-             "failed": 0, "baseline": not has_prev, "written": 0,
+             "failed": 0, "empty_source": 0, "baseline": not has_prev, "written": 0,
              "self_details": 0, "prev_day": prev_day,
              "upstream_created": created, "pending_wiring": 0, "l2_only": 0}
     all_codes = sorted(policy.FACTORS)
@@ -398,10 +415,13 @@ def collect_day(cfg: dict, conn, day: str = "", dry_run: bool = False) -> dict:
                 else:
                     stats["failed"] += 1
                 continue
-            if not has_prev:
+            if not has_prev and r.get("status") == store.STATUS_OK:
                 r["status"] = store.STATUS_BASELINE
             records.append(r)
-            stats["ok"] += 1
+            if r.get("status") == store.STATUS_EMPTY_SOURCE:
+                stats["empty_source"] += 1
+            else:
+                stats["ok"] += 1
 
         if dry_run:
             continue
