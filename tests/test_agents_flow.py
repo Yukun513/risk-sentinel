@@ -104,6 +104,23 @@ class TestOutputAgent(unittest.TestCase):
         self.assertEqual(red["card"]["header"]["template"], "red")
         self.assertIn("甲公司", red["markdown"])
 
+    def test_card_layered_rows_merge_factor_increment_and_detail(self):
+        rows = [
+            {"日期": "2026-12-30 00:00", "企业名称": "甲公司", "今日状态": ["有新增"],
+             "记录类型": "因子增量", "因子编号": "11", "事件二级": "11 经营异常", "今日新增数": 1,
+             "事件摘要": "11 经营异常 新增 1 条（0 → 1）（明细待补，已进入触发式补采）"},
+            {"日期": "2026-12-30 00:00", "企业名称": "甲公司", "今日状态": ["有新增"],
+             "记录类型": "事件明细", "因子编号": "11", "事件二级": "11 经营异常",
+             "事件摘要": "11 经营异常：通过登记的住所无法联系｜决定机关 市场监管局",
+             "原文链接": "https://aiqicha.baidu.com/x"},
+        ]
+        res = output_agent.build_daily_card(rows, "2026-12-30")
+        self.assertEqual(res["companies"], 1)
+        self.assertIn("11 经营异常（+1）", res["markdown"])
+        self.assertIn("通过登记的住所无法联系", res["markdown"])
+        self.assertNotIn("明细待补", res["markdown"])
+        self.assertEqual(res["markdown"].count("11 经营异常"), 1)
+
     def test_send_daily_card_dry_run(self):
         cfg = {"feishu": {"tables": {"t3": "tbl3"}}}
         rows = [{"日期": "2026-12-29 00:00", "企业名称": "今日无任何公司新增", "今日状态": ["今日无新增"]}]

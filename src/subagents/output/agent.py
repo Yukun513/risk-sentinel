@@ -71,6 +71,29 @@ def _first_url(s: str) -> str:
     return m.group(0) if m else ""
 
 
+def _rows_by_factor(items: list[dict]) -> list[tuple[tuple[str, str], list[dict]]]:
+    """按公司内「因子」聚合，保持首次出现顺序；用于把因子增量行和事件明细行合成一张卡片。"""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for r in items:
+        code = _as_text(r.get("因子编号")).strip()
+        factor = _as_text(r.get("事件二级")) or code or "异常因子"
+        key = (code, factor)
+        groups.setdefault(key, []).append(r)
+    return list(groups.items())
+
+
+def _factor_detail_lines(rows: list[dict], factor: str) -> list[str]:
+    lines: list[str] = []
+    for r in rows:
+        summary = _clean_summary(_as_text(r.get("事件摘要")), factor)
+        if summary:
+            lines.append(f"  摘要：{summary}")
+        link = _first_url(_as_text(r.get("原文链接")))
+        if link:
+            lines.append(f"  [原文]({link})")
+    return lines
+
+
 def build_daily_card(rows: list[dict], day: str | None = None, ledger_url: str = "") -> dict:
     day = day or now_cst().strftime("%Y-%m-%d")
     news = [r for r in rows if "有新增" in _as_text(r.get("今日状态"))]
@@ -81,17 +104,25 @@ def build_daily_card(rows: list[dict], day: str | None = None, ledger_url: str =
         blocks = []
         for company, items in groups.items():
             lines = [f"**{company}**"]
-            for r in items:
-                factor = _as_text(r.get("事件二级")) or _as_text(r.get("因子编号")) or "异常因子"
-                delta = _as_text(r.get("今日新增数"))
-                head = f"- 因子：{factor}" + (f"（+{delta}）" if delta and delta != "0" else "")
+            for (code, factor), fits in _rows_by_factor(items):
+                inc_rows = [r for r in fits if _as_text(r.get("记录类型")) == "因子增量"]
+                det_rows = [r for r in fits if _as_text(r.get("记录类型")) == "事件明细"]
+                # 旧格式（无记录类型）兼容：整体当因子增量行展示
+                if not inc_rows and not det_rows:
+                    inc_rows = list(fits)
+                delta = ""
+                for r in inc_rows + fits:
+                    d = _as_text(r.get("今日新增数"))
+                    if d and d != "0":
+                        delta = d
+                        break
+                head = f"- 因子：{factor}" + (f"（+{delta}）" if delta else "")
                 lines.append(head)
-                summary = _clean_summary(_as_text(r.get("事件摘要")), factor)
-                if summary:
-                    lines.append(f"  摘要：{summary}")
-                link = _first_url(_as_text(r.get("原文链接")))
-                if link:
-                    lines.append(f"  [原文]({link})")
+                if det_rows:
+                    # 有事件明细时只展示明细（含当事人/金额/标的等），不再重复因子增量行摘要
+                    lines.extend(_factor_detail_lines(det_rows, factor))
+                else:
+                    lines.extend(_factor_detail_lines(inc_rows, factor))
             blocks.append("\n".join(lines))
         md = "\n\n".join(blocks)
         title = f"企业风险日报 · {day}｜{len(groups)} 家公司有新增"
@@ -111,7 +142,6 @@ def build_daily_card(rows: list[dict], day: str | None = None, ledger_url: str =
     }
     return {"title": title, "markdown": md, "card": card, "companies": companies,
             "no_new": not news, "day": day, "ledger_url": ledger_url}
-
 
 def send_daily_card(cfg: dict, day: str | None = None, dry_run: bool = False) -> dict:
     day = day or date.today().isoformat()
