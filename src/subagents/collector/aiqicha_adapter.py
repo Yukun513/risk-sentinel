@@ -554,6 +554,132 @@ def inflate_opennotice_items(sess, pid: str, items: list[dict]) -> list[dict]:
     return out
 
 
+def _fetch_page_data(sess, pid: str, detail_url: str) -> dict:
+    """打开爱企查详情页并解析 window.pageData（统一兼容顶层与 result 下两种结构）。"""
+    if not detail_url:
+        return {}
+    url = detail_url if detail_url.startswith("http") else f"{SITE}{detail_url}"
+    try:
+        r = sess.get(url, headers={"Referer": f"{SITE}/company_detail_{pid}"}, timeout=25)
+        text = r.text or ""
+        key = "window.pageData = "
+        i = text.find(key)
+        if i < 0:
+            return {}
+        pd = json.JSONDecoder().raw_decode(text[i + len(key):])[0]
+        return pd if isinstance(pd, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _names_of(v) -> str:
+    """把 relatedCompanies 的 nameArr 或字符串/字符串数组统一成顿号串。"""
+    if isinstance(v, list):
+        names = []
+        for x in v:
+            if isinstance(x, str) and x.strip():
+                names.append(x.strip())
+            elif isinstance(x, dict) and x.get("name"):
+                names.append(str(x["name"]).strip())
+        return "、".join(dict.fromkeys(names))
+    if isinstance(v, dict):
+        if "nameArr" in v:
+            return _names_of(v.get("nameArr"))
+        if "name" in v and isinstance(v.get("name"), str):
+            return v["name"].strip()
+        names = []
+        for vv in v.values():
+            got = _names_of(vv)
+            if got:
+                names.extend(got.split("、"))
+        return "、".join(dict.fromkeys(n for n in names if n))
+    return str(v).strip() if isinstance(v, str) else ""
+
+
+def _party_from_related(item: dict, role: str) -> str:
+    rc = item.get("relatedCompanies")
+    if not isinstance(rc, dict):
+        return ""
+    cn = {"plaintiff": "原告", "defendant": "被告"}.get(role, role)
+    node = rc.get(role) or rc.get(cn)
+    if isinstance(node, dict):
+        return _names_of(node.get("nameArr") or node.get("names") or "")
+    return _names_of(node)
+
+
+def _detail_tabdata(sess, pid: str, detail_url: str) -> dict:
+    pd = _fetch_page_data(sess, pid, detail_url)
+    td = pd.get("tabData")
+    if not isinstance(td, dict):
+        td = ((pd.get("result") or {}).get("tabData") if isinstance(pd.get("result"), dict) else None)
+    return td if isinstance(td, dict) else {}
+
+
+def fetch_filing_detail(sess, pid: str, detail_url: str) -> dict:
+    """17 立案信息详情页：案号/法院/立案日期/原告/被告/承办法官。"""
+    out = {"caseNumber": "", "court": "", "filingdate": "", "plaintiff": "", "defendant": "",
+           "undertakerJudge": "", "deputyJudge": ""}
+    td = _detail_tabdata(sess, pid, detail_url)
+    if not td:
+        return out
+    for k in ("caseNumber", "court", "filingdate", "undertakerJudge", "deputyJudge"):
+        v = _clean_val(td.get(k))
+        if v:
+            out[k] = v
+    out["plaintiff"] = _names_of((td.get("relatedCompanies") or {}).get("plaintiff"))
+    out["defendant"] = _names_of((td.get("relatedCompanies") or {}).get("defendant"))
+    return out
+
+
+def inflate_filing_items(sess, pid: str, items: list[dict]) -> list[dict]:
+    """17 立案信息：列表 relatedCompanies 可能有当事人，仍打开详情页核对并补全。"""
+    out: list[dict] = []
+    for it in items:
+        it = dict(it)
+        pl = _party_from_related(it, "plaintiff")
+        df = _party_from_related(it, "defendant")
+        td = _detail_tabdata(sess, pid, _clean_val(it.get("detailUrl")))
+        pl = _names_of((td.get("relatedCompanies") or {}).get("plaintiff")) or pl
+        df = _names_of((td.get("relatedCompanies") or {}).get("defendant")) or df
+        if pl:
+            it["plaintiff"] = pl
+        if df:
+            it["defendant"] = df
+        for k in ("caseNumber", "court", "filingdate", "undertakerJudge", "deputyJudge"):
+            v = _clean_val(td.get(k))
+            if v and not _clean_val(it.get(k)):
+                it[k] = v
+        out.append(it)
+    return out
+
+
+def fetch_equitypledge_detail(sess, pid: str, detail_url: str) -> dict:
+    """28 股权出质详情页：出质人/质权人/出质数额/标的企业/状态/登记编号。"""
+    out = {"equalityPledgor": "", "equalityPawnee": "", "pledgorAmount": "", "objectCompany": "",
+           "issueDate": "", "equalityPledgeStatusCode": "", "licenseNumber": "", "remark": ""}
+    td = _detail_tabdata(sess, pid, detail_url)
+    if not td:
+        return out
+    for k in out:
+        v = _clean_val(td.get(k))
+        if v:
+            out[k] = v
+    return out
+
+
+def inflate_equitypledge_items(sess, pid: str, items: list[dict]) -> list[dict]:
+    """28 股权出质：列表只有出质人/质权人/状态，点详情页补出质数额、标的企业等。"""
+    out: list[dict] = []
+    for it in items:
+        it = dict(it)
+        d = fetch_equitypledge_detail(sess, pid, _clean_val(it.get("detailUrl")))
+        for k, v in d.items():
+            if v:
+                it[k] = v
+        out.append(it)
+    return out
+
+
 def inflate_xunjian_items(sess, pid: str, code: str, items: list[dict]) -> list[dict]:
     """16 抽查检查：双随机抽检列表项不含检查结果，逐条抓详情页补 inspectionResult。
 
@@ -721,10 +847,23 @@ def _opennotice_summary(item: dict) -> str:
 
 def _item_summary(code: str, item: dict) -> str:
     if code == "28":
-        pledgor = item.get("equalityPledgor") or ""
-        pawnee = item.get("equalityPawnee") or ""
-        st = item.get("equalityPledgeStatusCode") or ""
-        return f"出质人:{pledgor} 质权人:{pawnee} 状态:{st}".strip()
+        pledgor = _clean_val(item.get("equalityPledgor"))
+        pawnee = _clean_val(item.get("equalityPawnee"))
+        st = _clean_val(item.get("equalityPledgeStatusCode"))
+        amt = _clean_val(item.get("pledgorAmount"))
+        obj = _clean_val(item.get("objectCompany"))
+        parts = []
+        if pledgor:
+            parts.append(f"出质人：{pledgor}")
+        if pawnee:
+            parts.append(f"质权人：{pawnee}")
+        if obj:
+            parts.append(f"标的企业：{obj}")
+        if amt:
+            parts.append(f"出质数额：{amt}")
+        if st:
+            parts.append(f"状态：{st}")
+        return "｜".join(parts)[:300]
     if code == "24":
         # 2026-12-30 实测 /details/stockFreezeAjax 真实字段（pid=48917359411380，total=10）：
         # beExecutedPerson / equalityAmount / status / notificationNumber / typeAndStatus。
@@ -738,8 +877,23 @@ def _item_summary(code: str, item: dict) -> str:
         ]
         return " ".join(p for p in parts if p)[:120]
     if code == "17":
-        parts = [_clean_val(item.get("caseNumber")), _clean_val(item.get("court")), _clean_val(item.get("date"))]
-        return " ".join(p for p in parts if p)[:120]
+        case_no = _clean_val(item.get("caseNumber") or item.get("caseNo"))
+        court = _clean_val(item.get("court") or item.get("courtName"))
+        pl = _clean_val(item.get("plaintiff")) or _party_from_related(item, "plaintiff")
+        df = _clean_val(item.get("defendant")) or _party_from_related(item, "defendant")
+        dt = _clean_val(item.get("date") or item.get("filingdate"))
+        parts = []
+        if case_no:
+            parts.append(f"案号：{case_no}")
+        if court:
+            parts.append(f"法院：{court}")
+        if pl:
+            parts.append(f"原告：{pl}")
+        if df:
+            parts.append(f"被告：{df}")
+        if dt:
+            parts.append(f"立案：{dt}")
+        return "｜".join(parts)[:300]
     if code == "18":
         return _opennotice_summary(item)
     if code == "12":
@@ -1034,9 +1188,15 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 known_keys = {r[0] for r in known_rows}
                 if complete_list:
                     new_keys = [k for k in cur_keys if k not in known_keys]
-                    if code == "18" and new_keys:
+                    if code in ("17", "18", "28") and new_keys:
                         picked = [k for k in new_keys[:20] if k in item_by_key]
-                        enriched = inflate_opennotice_items(sess, pid, [item_by_key[k] for k in picked])
+                        raw_items = [item_by_key[k] for k in picked]
+                        if code == "17":
+                            enriched = inflate_filing_items(sess, pid, raw_items)
+                        elif code == "18":
+                            enriched = inflate_opennotice_items(sess, pid, raw_items)
+                        else:
+                            enriched = inflate_equitypledge_items(sess, pid, raw_items)
                         for k, it in zip(picked, enriched):
                             item_by_key[k] = it
                             cur_keys[k] = _item_summary(code, it)

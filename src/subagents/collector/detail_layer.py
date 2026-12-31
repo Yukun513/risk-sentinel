@@ -271,8 +271,12 @@ def _fetch_aiqicha(conn, queue: dict, sess, pid_cache: dict) -> list[dict]:
         got = aqc.fetch_module_pages(sess, pid, path, need_sign=False, max_pages=5)
         if code == "16":
             got = aqc.inflate_xunjian_items(sess, pid, code, got)
+        elif code == "17":
+            got = aqc.inflate_filing_items(sess, pid, got)
         elif code == "18":
             got = aqc.inflate_opennotice_items(sess, pid, got)
+        elif code == "28":
+            got = aqc.inflate_equitypledge_items(sess, pid, got)
         items.extend(x for x in got if isinstance(x, dict))
     return [_map_aqc_item(code, it, pid) for it in items]
 

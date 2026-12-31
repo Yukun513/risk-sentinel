@@ -797,6 +797,39 @@ class TestAqcNewFactorAdapter(unittest.TestCase):
         self.assertEqual(mapped["defendant"], "重庆正弘朗源置业发展有限公司")
         self.assertIn("案由：建设工程施工合同纠纷", mapped["summary"])
 
+    def test_filing_and_equitypledge_detail_parsed(self):
+        import json as _json
+        from src.subagents.collector import aiqicha_adapter as aqc
+        pd17 = {"result": {"tabData": {
+            "caseNumber": "(2025)渝0104民初16234号", "court": "重庆市大渡口区人民法院",
+            "filingdate": "2025-10-13",
+            "relatedCompanies": {
+                "plaintiff": {"role": "原告", "nameArr": [{"name": "孙某某"}]},
+                "defendant": {"role": "被告", "nameArr": [{"name": "重庆某置业发展有限公司"}]},
+            }}}}
+        pd28 = {"result": {"tabData": {
+            "equalityPledgor": "重庆朗锐力尚企业管理有限公司",
+            "equalityPawnee": "平安银行股份有限公司重庆分行",
+            "pledgorAmount": "8575.0000万", "objectCompany": "重庆正弘朗源置业发展有限公司",
+            "issueDate": "2020-07-03", "equalityPledgeStatusCode": "有效",
+        }}}
+        class _Resp:
+            def __init__(self, pd): self.text = "<script>window.pageData = " + _json.dumps(pd, ensure_ascii=False) + ";</script>"
+        class _Sess:
+            def __init__(self, pd): self.pd = pd
+            def get(self, *a, **k): return _Resp(self.pd)
+        d17 = aqc.fetch_filing_detail(_Sess(pd17), "1", "/c/filinginfodetail?pid=1&dataId=x")
+        self.assertEqual(d17["plaintiff"], "孙某某")
+        self.assertEqual(d17["defendant"], "重庆某置业发展有限公司")
+        it17 = aqc.inflate_filing_items(_Sess(pd17), "1", [{"detailUrl": "/c/filinginfodetail?pid=1&dataId=x"}])[0]
+        self.assertIn("原告：孙某某", aqc._item_summary("17", it17))
+        d28 = aqc.fetch_equitypledge_detail(_Sess(pd28), "1", "/c/equitypledgedetail?pid=1&dataId=x")
+        self.assertEqual(d28["pledgorAmount"], "8575.0000万")
+        it28 = aqc.inflate_equitypledge_items(_Sess(pd28), "1", [{"detailUrl": "/c/equitypledgedetail?pid=1&dataId=x"}])[0]
+        s28 = aqc._item_summary("28", it28)
+        self.assertIn("出质人：重庆朗锐力尚企业管理有限公司", s28)
+        self.assertIn("出质数额：8575.0000万", s28)
+
     def test_doublecheck_detail_result_parsed(self):
         """双随机抽检详情页内嵌 JSON 解析：未发现问题与异常项要分开给出。"""
         from src.subagents.collector import aiqicha_adapter as aqc
