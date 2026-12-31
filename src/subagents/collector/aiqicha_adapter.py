@@ -132,6 +132,8 @@ BIZ_DIFF_SPECS = [
 
 # 单个企业单因子单轮最多产出的新增明细事件数；超出部分留在库外（不标 known）顺延下轮，避免一次性灌爆下游
 _MAX_NEW_EVENTS_PER_CODE = 20
+# 16 抽查检查历史空摘要自愈：单家单轮最多补抓详情页条数（避免一次性涌入大量详情请求）
+_MAX_XUNJIAN_HEAL_PER_ROUND = 5
 # 错误/提示串落 source_state 的长度上限（原 800 会静默截断靠后企业的错误）
 _MAX_ERROR_LEN = 4000
 
@@ -1279,6 +1281,13 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 (name, code),
             ).fetchone() if conn is not None else None
             prev_stock = int(base_row[0]) if base_row is not None else None
+            if prev_stock and prev_stock > 0 and total == 0 and not page_items:
+                # 接口偶发 total=0 且空列表（风控/临时错误）：若按「列表完整」处理，会把该因子存量
+                # 全部置 is_active=0 并覆写 stock_total=0；下一轮接口恢复后所有既有明细会被当成
+                # 新增、一次性误报 N 条 list_add。故判为无效响应：跳过更新、保留旧存量、记提示。
+                warns.append(f"{name}: L{code} 返回 total=0 且空列表（此前存量 {prev_stock}），"
+                             f"判为无效响应跳过本轮更新")
+                continue
             complete_list = len(page_items) >= total
 
             cur_keys: dict[str, str] = {}
@@ -1289,13 +1298,17 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 item_by_key[k0] = it
 
             deferred_keys: set[str] = set()
+            healed_keys: set[str] = set()
             known_keys: set[str] = set()
+            known_summary: dict[str, str] = {}
             if conn is not None and prev_stock is not None:
                 known_rows = conn.execute(
-                    "SELECT item_key FROM aqc_factor_items WHERE entity_name=? AND factor_code=? AND is_active=1",
+                    "SELECT item_key, summary FROM aqc_factor_items "
+                    "WHERE entity_name=? AND factor_code=? AND is_active=1",
                     (name, code),
                 ).fetchall()
                 known_keys = {r[0] for r in known_rows}
+                known_summary = {r[0]: (r[1] or "") for r in known_rows}
                 if complete_list:
                     new_keys = [k for k in cur_keys if k not in known_keys]
                     to_emit = new_keys[:_MAX_NEW_EVENTS_PER_CODE]
@@ -1315,15 +1328,30 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                         for k, it in zip(picked, enriched):
                             item_by_key[k] = it
                             cur_keys[k] = _item_summary(code, it)
-                    # 16 双随机详情只在新增时抓：已入库条目复用库内 summary，不再每轮全量重抓详情页
-                    if code == "16" and to_emit:
-                        _nap()
-                        inflated = inflate_xunjian_items(
-                            sess, pid, code, [item_by_key[k] for k in to_emit], nap=_nap,
-                        )
-                        for k, it in zip(to_emit, inflated):
-                            item_by_key[k] = it
-                            cur_keys[k] = _item_summary(code, it)
+                    # 16 双随机详情只在新增时抓：已入库条目复用库内 summary，不再每轮全量重抓详情页。
+                    # 另做一次历史自愈：库内 summary 与「未 inflate 的短摘要」完全一致时说明当时详情
+                    # 抓取失败/未抓（如历史留空的检查结果），按上限补抓一次，拿到结果回写后不再重抓。
+                    if code == "16":
+                        heal_keys = [
+                            k for k in cur_keys
+                            if k in known_keys
+                            and not _clean_val(item_by_key[k].get("inspectionResult"))
+                            and item_by_key[k].get("detailUrl")
+                            and known_summary.get(k, "") == cur_keys[k]
+                        ][:_MAX_XUNJIAN_HEAL_PER_ROUND]
+                        fetch_keys = to_emit + heal_keys
+                        if fetch_keys:
+                            _nap()
+                            inflated = inflate_xunjian_items(
+                                sess, pid, code, [item_by_key[k] for k in fetch_keys], nap=_nap,
+                            )
+                            for k, it in zip(fetch_keys, inflated):
+                                item_by_key[k] = it
+                                new_s = _item_summary(code, it)
+                                if new_s != cur_keys[k]:
+                                    cur_keys[k] = new_s
+                                    if k in known_keys:
+                                        healed_keys.add(k)
                     for k in to_emit:
                         s = cur_keys[k]
                         occur_d, cno, court_s, detail_txt = _detail_event_fields(code, item_by_key.get(k), day)
@@ -1365,12 +1393,20 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                     if k in deferred_keys:
                         continue  # 未处理的新增项不写库、不标 known，下轮重跑继续产出
                     if code == "16" and k in known_keys:
-                        # 已入库的 16 记录保留原 summary（含已抓到的检查结果），不覆盖成未 inflate 的短摘要
-                        wconn.execute(
-                            "UPDATE aqc_factor_items SET is_active=1, updated_at=? "
-                            "WHERE entity_name=? AND factor_code=? AND item_key=?",
-                            (day_ts, name, code, k),
-                        )
+                        # 已入库的 16 记录保留原 summary（含已抓到的检查结果），不覆盖成未 inflate 的短摘要；
+                        # 仅当历史自愈重抓后摘要发生变化时回写 summary
+                        if k in healed_keys:
+                            wconn.execute(
+                                "UPDATE aqc_factor_items SET summary=?, is_active=1, updated_at=? "
+                                "WHERE entity_name=? AND factor_code=? AND item_key=?",
+                                (s, day_ts, name, code, k),
+                            )
+                        else:
+                            wconn.execute(
+                                "UPDATE aqc_factor_items SET is_active=1, updated_at=? "
+                                "WHERE entity_name=? AND factor_code=? AND item_key=?",
+                                (day_ts, name, code, k),
+                            )
                     else:
                         wconn.execute(
                             """INSERT INTO aqc_factor_items(entity_name, factor_code, item_key, summary, is_active, updated_at)
