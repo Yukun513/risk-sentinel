@@ -201,6 +201,13 @@ def _analysis(ev: dict) -> dict:
     return ((ev.get("detail") or {}).get("analysis") or {}) if isinstance(ev.get("detail"), dict) else {}
 
 
+def _summary_quality_note(ev: dict) -> str:
+    q = ((ev.get("detail") or {}).get("summary_quality") or {})
+    if isinstance(q, dict) and q.get("ok") is False:
+        return "｜摘要待补：" + "；".join(str(x) for x in (q.get("issues") or []))
+    return ""
+
+
 def _summary(ev: dict) -> str:
     a = _analysis(ev)
     return str(a.get("summary") or ev.get("title") or ev.get("subcategory") or "")
@@ -259,6 +266,7 @@ def event_to_t2(ev: dict, ent: dict | None = None) -> dict:
     note_base = f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}"
     caliber_note = str(extra.get("caliber_note") or "").strip()
     remark = f"{note_base}｜{caliber_note}" if caliber_note else note_base
+    remark += _summary_quality_note(ev)
     rec = {
         "企业名称": ev["entity_name"],
         "统一社会信用代码": ev.get("credit_code") or ent.get("credit_code") or "",
@@ -318,7 +326,7 @@ def event_to_t3(ev: dict, ent: dict | None = None) -> dict:
         "建议动作": action,
         "处置状态": "待确认",
         "原文链接": ev.get("source_url") or "",
-        "备注": f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}",
+        "备注": f"{SENTINEL_NOTE}｜来源：{SOURCE_LABEL.get(ev['source'], ev['source'])}" + _summary_quality_note(ev),
     }
     amt = ev.get("amount")
     if amt is None:

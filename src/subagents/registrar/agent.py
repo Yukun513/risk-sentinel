@@ -51,6 +51,15 @@ def enrich_event(ev: dict, ent: dict | None, cfg: dict | None) -> dict:
     if ev.get("level") not in analyst.VALID_LEVELS:
         ev["level"] = "P2"
     ev["detail"]["analysis"] = ana
+    extra = ((ev.get("detail") or {}).get("extra") or {})
+    code = ""
+    try:
+        from ..normalizer.factors import parse_factor
+        pf = parse_factor(ev.get("subcategory") or "")
+        code = pf.code if pf is not None else ""
+    except Exception:  # noqa: BLE001
+        code = ""
+    ev["detail"]["summary_quality"] = analyst.summary_completeness(code, ana.get("summary") or "", extra)
     ev["confidence"] = confidence.score_event(ev)
     ev["detail"]["confidence_level"] = confidence.level_label(int(ev["confidence"]))
     return ev

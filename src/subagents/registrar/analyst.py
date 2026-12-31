@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.request
 
 from ..normalizer.factors import default_impact_action, parse_factor
@@ -39,6 +40,41 @@ def _latest(ev: dict, window_days: int = 7) -> str:
         return "待核"
 
 
+_PARTY_RE = re.compile(r"(原告|被告|申请人|被申请人|被执行人|申请执行人|上诉人|被上诉人|第三人|出质人|质权人|抵押人|抵押权人|担保人|被担保|当事人|法定代表人|负责人)")
+_CONTENT_RE = re.compile(r"(纠纷|案由|标的|金额|元|万|执行|未履行|欠税|罚款|处罚|冻结|出质|抵押|担保|拍卖|评估|破产|管理人|开庭|判决|裁定|送达|原因|列入|移出|检查|结果|未发现|问题|状态|余额|持股|投资|变更|住所|经营异常|失信|异常)")
+
+
+def _needs_detail(code: str) -> bool:
+    try:
+        from ..collector import factor_policy as policy
+        return policy.detail_kind(code) in (policy.KIND_RECORDS, policy.KIND_SIGNAL) and not policy.is_count_only(code)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def summary_completeness(code: str, summary: str, extra: dict | None = None) -> dict:
+    """登记规则：需要明细的因子，事件摘要必须含主体和具体内容，不能只是标题/汇总。"""
+    code = str(code or "").zfill(2)
+    if not _needs_detail(code):
+        return {"ok": True, "issues": []}
+    text = (summary or "").strip()
+    extra = extra or {}
+    issues: list[str] = []
+    if not text:
+        return {"ok": False, "issues": ["空摘要"]}
+    if "汇总" in text or "明细待补" in text or text.endswith("待补"):
+        issues.append("只写汇总/明细待补")
+    if not _PARTY_RE.search(text):
+        # 结构化当事人字段存在但未进摘要，也视为摘要未带主体
+        if code in {"17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31"}:
+            issues.append("摘要缺原告/被告/申请人等主体")
+    if not _CONTENT_RE.search(text) and not any(
+        str(extra.get(k) or "").strip() for k in ("execution_target", "asset", "asset_desc")
+    ):
+        issues.append("摘要缺具体内容")
+    return {"ok": not issues, "issues": issues}
+
+
 def rule_based(ev: dict, cfg: dict | None = None) -> dict:
     sub = ev.get("subcategory") or ""
     f = parse_factor(sub)
@@ -63,7 +99,10 @@ def rule_based(ev: dict, cfg: dict | None = None) -> dict:
         if amount not in (None, ""):
             parts.append(f"涉及金额：{amount}")
         if asset:
-            parts.append(f"涉及资产：{asset}")
+            if f.code in ("17", "18", "19", "25"):
+                parts.append(f"案由：{asset}")
+            else:
+                parts.append(f"涉及资产：{asset}")
         if persons:
             parts.append(f"涉及人员：{persons}")
         if ev.get("case_no"):

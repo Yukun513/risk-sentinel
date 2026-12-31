@@ -87,6 +87,35 @@ class TestRegistrar(unittest.TestCase):
         self.assertTrue(m_t2.called and m_t3.called and m_t1.called and m_t6.called)
 
 
+class TestSummaryCompletenessRule(unittest.TestCase):
+    def test_detail_summary_requires_subject_and_content(self):
+        from src.subagents.registrar import analyst
+        bad = analyst.summary_completeness("18", "开庭公告：2027-01-29 (2026)渝0104民初1134号 重庆市大渡口区人民法院｜甲公司", {})
+        self.assertFalse(bad["ok"])
+        self.assertTrue(any("主体" in x for x in bad["issues"]))
+        pending = analyst.summary_completeness("12", "严重违法失信 新增 1 条（明细待补，已进入触发式补采）", {})
+        self.assertFalse(pending["ok"])
+        good = analyst.summary_completeness("18", "开庭公告；原告：乙公司；被告：甲公司；案由：建设工程施工合同纠纷；案号：(2026)渝0104民初1号；法院：某法院", {})
+        self.assertTrue(good["ok"], good)
+        # 非明细因子不强制
+        self.assertTrue(analyst.summary_completeness("10", "经营状态变更", {})["ok"])
+
+    def test_enriched_event_and_t2_note_marked_when_summary_incomplete(self):
+        from src.subagents.registrar import agent as registrar_agent
+        from src.subagents.notifier import feishu
+        ev = {
+            "norm_key": "甲公司|aiqicha|x", "entity_name": "甲公司", "credit_code": "91510100TEST",
+            "category": "司法执行", "subcategory": "18 开庭公告",
+            "title": "开庭公告：2027-01-29 (2026)渝0104民初1号 某法院｜甲公司",
+            "occur_date": "2027-01-29", "source": "aiqicha", "source_url": "https://aiqicha.baidu.com/x",
+            "level": "P2", "detail": {"factor_code": "18", "extra": {}},
+        }
+        out = registrar_agent.enrich_event(ev, {"name": "甲公司"}, {})
+        self.assertFalse(out["detail"]["summary_quality"]["ok"])
+        t2 = feishu.event_to_t2(out, {"name": "甲公司"})
+        self.assertIn("摘要待补", t2.get("备注") or "")
+
+
 class TestOutputAgent(unittest.TestCase):
     def test_card_payload_no_new_and_news(self):
         green = output_agent.build_daily_card([

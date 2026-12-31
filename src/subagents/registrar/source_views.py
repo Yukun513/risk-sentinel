@@ -166,9 +166,11 @@ def build_layered_t3_rows(factor_rows: list[dict], observations: list[dict],
         for o, ev, ana in obs_list:
             ent = {"name": name, "credit_code": ev.get("credit_code") or ""}
             t3 = feishu.event_to_t3(ev, ent)
+            q = ((ev.get("detail") or {}).get("summary_quality") or {})
+            data_status = "有明细" if q.get("ok", True) else "摘要不完整"
             t3.update({
                 "日期": f"{day} 00:00", "新增日期": f"{day} 00:00", "今日状态": ["有新增"],
-                "记录类型": "事件明细", "数据状态": "有明细",
+                "记录类型": "事件明细", "数据状态": data_status,
                 "因子编号": code, "事件二级": factor_name,
             })
             rows.append(t3)
@@ -196,9 +198,11 @@ def build_layered_t3_rows(factor_rows: list[dict], observations: list[dict],
         for o, ev, ana in items:
             ent = {"name": name, "credit_code": ev.get("credit_code") or ""}
             t3 = feishu.event_to_t3(ev, ent)
+            q = ((ev.get("detail") or {}).get("summary_quality") or {})
+            data_status = "有明细" if q.get("ok", True) else "摘要不完整"
             t3.update({
                 "日期": f"{day} 00:00", "新增日期": f"{day} 00:00", "今日状态": ["有新增"],
-                "记录类型": "事件明细", "数据状态": "有明细",
+                "记录类型": "事件明细", "数据状态": data_status,
                 "因子编号": code, "事件二级": factor_name,
             })
             rows.append(t3)
