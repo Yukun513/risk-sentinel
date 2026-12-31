@@ -130,6 +130,11 @@ BIZ_DIFF_SPECS = [
     ("09", "suspect_holder", "text"),
 ]
 
+# 单个企业单因子单轮最多产出的新增明细事件数；超出部分留在库外（不标 known）顺延下轮，避免一次性灌爆下游
+_MAX_NEW_EVENTS_PER_CODE = 20
+# 错误/提示串落 source_state 的长度上限（原 800 会静默截断靠后企业的错误）
+_MAX_ERROR_LEN = 4000
+
 
 def _profile_dir(cfg: dict) -> Path:
     return Path(cfg.get("sources", {}).get("aiqicha_profile") or "chrome-profiles/aiqicha")
@@ -168,9 +173,15 @@ def _ajax_headers(pid: str, extra: dict | None = None) -> dict:
 
 
 def export_cookies(profile: Path) -> list[dict]:
+    """读取本地 chrome profile 的 Cookie。
+
+    目录不存在时直接返回空，不创建空 profile 去跑匿名会话（否则会拿到 BAIDUID 等
+    匿名 Cookie 被当成「已登录」，导致 make_session 不回退到静态 Cookie）。
+    """
+    if not profile.exists():
+        return []
     from playwright.sync_api import sync_playwright
 
-    profile.mkdir(parents=True, exist_ok=True)
     pw = sync_playwright().start()
     ctx = pw.chromium.launch_persistent_context(
         str(profile), headless=True, args=["--no-proxy-server"], user_agent=UA, locale="zh-CN"
@@ -269,11 +280,59 @@ class BrowserSearcher:
             pass
 
 
+def _has_login_cookie(cookies: list[dict] | None) -> bool:
+    """浏览器导出的 Cookie 必须含非空 BDUSS 才算已登录。
+
+    匿名会话也有 BAIDUID / _s53_d91_ 等 Cookie，只看「cookies 非空」会把未登录当已登录，
+    既不会回退下一级 Cookie 来源，也会整轮「未精确匹配到主体」而误报。
+    """
+    return any(
+        c.get("name") == "BDUSS" and str(c.get("value") or "").strip()
+        for c in (cookies or []) if isinstance(c, dict)
+    )
+
+
+def _has_login_str(ck: str | None) -> bool:
+    """Cookie 字符串是否含非空 BDUSS。"""
+    m = re.search(r"(?:^|;\s*)BDUSS=([^;]+)", ck or "")
+    return bool(m and m.group(1).strip())
+
+
+_RETRY_MOUNTED_ATTR = "_aiqicha_retry_mounted"
+
+
+def _mount_retry(sess) -> None:
+    """挂载有限重试（GET 幂等请求遇 429/5xx 退避重试），降低单次抖动让整因子失败的概率。"""
+    if getattr(sess, _RETRY_MOUNTED_ATTR, False):
+        return
+    try:
+        from requests.adapters import HTTPAdapter
+        from urllib3.util.retry import Retry
+
+        retry = Retry(
+            total=2,
+            connect=2,
+            read=2,
+            status=2,
+            backoff_factor=1.0,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=frozenset({"GET"}),
+            raise_on_status=False,
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        setattr(sess, _RETRY_MOUNTED_ATTR, True)
+    except Exception:  # noqa: BLE001  测试替身/精简环境无 urllib3 适配器时不阻断采集
+        pass
+
+
 def make_session(cfg_or_profile=None, cdp_url: str = ""):
     """构建 requests 会话，Cookie 优先级：CDP 已登录 Chrome -> 本地 chrome profile -> 静态配置 Cookie 字符串。
 
     实测说明：静态配置 Cookie 容易因爱企查风控 token 轮换而过期，导致 /s 搜索降级返回无关蜜罐结果；
     因此优先使用浏览器实时新鲜 Cookie，静态配置 Cookie（aiqicha_cookie / AIQICHA_COOKIE）仅作无浏览器环境的兜底。
+    每一级导出后都必须含非空 BDUSS（已登录）才被采用，否则继续回退下一级；三级都无有效登录态返回 None。
     兼容 make_session(profile_path) 与 make_session(cfg, cdp_url=...) 两种调用方式。
     """
     import requests
@@ -290,15 +349,18 @@ def make_session(cfg_or_profile=None, cdp_url: str = ""):
             cdp_url = os.environ.get("RISK_CDP_URL") or "http://127.0.0.1:9222"
 
     sess = requests.Session()
+    _mount_retry(sess)
     cookies: list[dict] = []
     if cdp_url:
         try:
-            cookies = export_cookies_cdp(cdp_url)
+            cdp_ck = export_cookies_cdp(cdp_url)
+            cookies = cdp_ck if _has_login_cookie(cdp_ck) else []
         except Exception:  # noqa: BLE001
             cookies = []
     if not cookies:
         try:
-            cookies = export_cookies(profile)
+            prof_ck = export_cookies(profile)
+            cookies = prof_ck if _has_login_cookie(prof_ck) else []
         except Exception:  # noqa: BLE001
             cookies = []
     if cookies:
@@ -310,7 +372,7 @@ def make_session(cfg_or_profile=None, cdp_url: str = ""):
         return sess
 
     ck = resolve_cookie_str(cfg)
-    if ck:
+    if ck and _has_login_str(ck):
         sess.headers.update({"User-Agent": UA, "Referer": f"{SITE}/", "Cookie": ck})
         return sess
     return None
@@ -431,16 +493,23 @@ def fetch_suspect_holder(sess, pid: str) -> str:
         return ""
 
 
-def fetch_module_pages(sess, pid: str, path: str, need_sign: bool = True, max_pages: int = 5) -> list[dict]:
-    """拉取分页列表直到凑满 total 或达到 max_pages。"""
+def fetch_module_pages(sess, pid: str, path: str, need_sign: bool = True, max_pages: int = 5,
+                       start_page: int = 1, already: int = 0, nap=None) -> list[dict]:
+    """拉取分页列表直到凑满 total 或达到 max_pages。
+
+    start_page>1 用于承接调用方已取到的第 1 页（already 为已取条数），避免第 1 页重复请求；
+    每页之间通过 nap() 保持节拍，避免连续分页请求放大风控。
+    """
     items: list[dict] = []
-    for page in range(1, max_pages + 1):
+    for page in range(start_page, start_page + max_pages):
+        if page > start_page and nap is not None:
+            nap()
         d = _fetch_compdata(sess, path, pid, params={"page": page}, need_sign=need_sign)
         data = d.get("data") if isinstance(d.get("data"), dict) else {}
         batch = (data or {}).get("list") or []
         items.extend(x for x in batch if isinstance(x, dict))
         total = int((data or {}).get("total") or 0)
-        if not batch or (total and len(items) >= total):
+        if not batch or (total and already + len(items) >= total):
             break
     return items
 
@@ -680,17 +749,23 @@ def inflate_equitypledge_items(sess, pid: str, items: list[dict]) -> list[dict]:
     return out
 
 
-def inflate_xunjian_items(sess, pid: str, code: str, items: list[dict]) -> list[dict]:
+def inflate_xunjian_items(sess, pid: str, code: str, items: list[dict], nap=None) -> list[dict]:
     """16 抽查检查：双随机抽检列表项不含检查结果，逐条抓详情页补 inspectionResult。
 
     抽查检查（randominspection）项自带 inspectionResult，无需补抓。
+    调用方应只传「本轮新增」的条目：每条详情页都是一次 HTML 请求，对已入库条目重复抓取
+    会放大成 N 条/家/轮。nap 用于详情请求之间的节拍。
     """
     if code != "16":
         return items
     out: list[dict] = []
+    fetched = 0
     for it in items:
         it = dict(it)
         if not _clean_val(it.get("inspectionResult")) and it.get("detailUrl"):
+            if fetched and nap is not None:
+                nap()
+            fetched += 1
             res = fetch_doublecheck_result(sess, pid, str(it["detailUrl"]))
             if res["inspectionResult"]:
                 it["inspectionResult"] = res["inspectionResult"]
@@ -724,8 +799,37 @@ def _save_snapshot(conn, name: str, info: dict, open_status: str, at: str) -> No
 
 
 def _norm_text(v: Any) -> str:
-    s = "" if v is None else str(v).strip()
-    return "" if s in ("-", "--") else s
+    return _clean_val(v)
+
+
+class _BufferedConn:
+    """写操作缓冲器：整轮采集成功走到末尾才一次性 flush 到 SQLite。
+
+    PaceState.record() 会在每家企业结束后 commit 当前连接；若中途直接写库，
+    「aqc_factor_items 已标 known 而对应事件还没产出」的半成品会被提前提交，
+    后续任一未捕获异常会让这批新增永久漏报（下次重跑时 key 已 known 不再产事件）。
+    因此所有写操作先收集在内存，collect 正常走完再统一执行并 commit。
+    """
+
+    def __init__(self) -> None:
+        self.ops: list[tuple[str, tuple]] = []
+
+    def execute(self, sql: str, params: tuple | list = ()) -> None:
+        self.ops.append((sql, tuple(params) if not isinstance(params, tuple) else params))
+
+    def flush(self, conn) -> None:
+        for sql, params in self.ops:
+            conn.execute(sql, params)
+        self.ops.clear()
+
+
+def stable_source_id(prefix: str, name: str, payload: str, day: str) -> str:
+    """确定性 source_id：同企业+同变更+同一天重跑得到相同 norm_key（幂等），跨天可再次上报。
+
+    原实现把精确时间戳与序号拼进哈希，导致同一变更两次运行得到不同 norm_key、重复入 events。
+    """
+    h = hashlib.sha1(f"{name}|{payload}|{day}".encode("utf-8")).hexdigest()[:14]
+    return f"{prefix}_{h}"
 
 
 def build_biz_profile(basic: dict, suspect_holder: str = "") -> dict:
@@ -961,11 +1065,15 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
             conn=None, today: str = "") -> CollectResult:
     items: list[RawItem] = []
     errs: list[str] = []
+    warns: list[str] = []
     ok_n = 0
 
     if conn is not None:
         conn.executescript(SNAPSHOT_SCHEMA)
         conn.commit()
+    # 本轮所有写库操作先入内存缓冲，走完整轮才统一 flush + commit（见 _BufferedConn 说明）。
+    buf = _BufferedConn()
+    wconn = buf if conn is not None else None
 
     sub_interval = _sub_interval(cfg)
     cdp_url = (cfg.get("sources") or {}).get("cdp_url") or os.environ.get("RISK_CDP_URL") or "http://127.0.0.1:9222"
@@ -976,20 +1084,14 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
     if sess is None:
         return CollectResult(
             "aiqicha", [], "failed",
-            "爱企查 Cookie 为空：请在 chrome-profiles/aiqicha 或 CDP Chrome 登录一次，"
-            "或在 config/runtime.json 的 sources.aiqicha_cookie / 环境变量 AIQICHA_COOKIE 配置 Cookie",
+            "爱企查无有效登录态（CDP 9222 / chrome-profiles/aiqicha / 静态 Cookie 均未提供含 BDUSS 的已登录 Cookie）："
+            "请在 chrome-profiles/aiqicha 或 CDP Chrome 登录一次，"
+            "或在 config/secrets.json 的 aiqicha_cookie / 环境变量 AIQICHA_COOKIE 配置 Cookie",
         )
     searcher: BrowserSearcher | None = None
 
     day_ts = _ts(today)
     day = day_ts[:10]
-    seq_n = 0
-
-    def next_sid(prefix: str, payload: str) -> str:
-        nonlocal seq_n
-        seq_n += 1
-        h = hashlib.sha1(f"{payload}|{day_ts}|{seq_n}".encode("utf-8")).hexdigest()[:14]
-        return f"{prefix}_{h}"
 
     def _nap():
         if sub_interval:
@@ -1040,7 +1142,11 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
             continue
         if not info.get("pid") or info.get("self_risk") is None:
             pace.record("aiqicha", valid=False)
-            errs.append(f"{name}: 未精确匹配到主体")
+            if info.get("logged_in") is False:
+                errs.append(f"{name}: 未精确匹配到主体（isLogin=false，疑 Cookie 登录态失效，"
+                            "请重新扫码或开启 CDP 已登录 Chrome）")
+            else:
+                errs.append(f"{name}: 未精确匹配到主体")
             continue
 
         pid = info["pid"]
@@ -1089,12 +1195,12 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
         # ---- 10 经营状态变更 ----
         prev = _prev_snapshot(conn, name)
         cur_status = info.get("open_status") or prof.get("open_status") or ""
-        _save_snapshot(conn, name, info, cur_status, day_ts)
+        _save_snapshot(wconn, name, info, cur_status, day_ts)
         if prev is not None:
             p_status = prev.get("open_status") or ""
             if p_status and cur_status and p_status != cur_status:
                 items.append(RawItem(
-                    source="aiqicha", source_id=next_sid("aqc_status", f"{p_status}>{cur_status}"),
+                    source="aiqicha", source_id=stable_source_id("aqc_status", name, f"{p_status}>{cur_status}", day),
                     title=f"经营状态变更：{p_status} → {cur_status}｜{name}",
                     occur_date=day, url=f"{SITE}/company_detail_{pid}",
                     raw_text=f"{name} 经营状态由 {p_status} 变更为 {cur_status}",
@@ -1133,7 +1239,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                     title = _short_diff_title(_short_label(code), b_str, a_str, name)
 
                 items.append(RawItem(
-                    source="aiqicha", source_id=next_sid(f"aqc_f{code}", f"{b_str}>{a_str}"),
+                    source="aiqicha", source_id=stable_source_id(f"aqc_f{code}", name, f"{b_str}>{a_str}", day),
                     title=title, occur_date=day, url=f"{SITE}/company_detail_{pid}",
                     raw_text=f"{name} {_short_label(code)}变更，变更前：{b_str}，变更后：{a_str}",
                     extra={"announcement_type": _short_label(code), "change_type": "biz_change",
@@ -1141,7 +1247,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                            "suspect_note": "疑似实控人为爱企查脱敏值，需人工核实完整身份" if code == "09" else ""},
                 ))
 
-        _save_biz_snapshot(conn, name, pid, prof, day_ts)
+        _save_biz_snapshot(wconn, name, pid, prof, day_ts)
 
         # ---- 11/24/28/17/18/12/14/16 明细接口 + 存量计数 ----
         for code, label, paths in STOCK_LIST_SPECS:
@@ -1156,11 +1262,13 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                     total += t
                     its = [x for x in (data_d.get("list") or []) if isinstance(x, dict)]
                     if len(its) < min(t, 50):
-                        full_items = fetch_module_pages(sess, pid, path, need_sign=False, max_pages=5)
-                        if full_items:
-                            its = full_items
-                    if code == "16":
-                        its = inflate_xunjian_items(sess, pid, code, its)
+                        # 第 1 页已取，从第 2 页续拉（start_page=2），避免第 1 页重复请求
+                        more_items = fetch_module_pages(
+                            sess, pid, path, need_sign=False, max_pages=5,
+                            start_page=2, already=len(its), nap=_nap,
+                        )
+                        if more_items:
+                            its = its + more_items
                     page_items.extend(its)
             except Exception as e:  # noqa: BLE001
                 ent_sub_errs.append(f"L{code}接口异常:{str(e)[:40]}")
@@ -1180,6 +1288,8 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 cur_keys[k0] = _item_summary(code, it)
                 item_by_key[k0] = it
 
+            deferred_keys: set[str] = set()
+            known_keys: set[str] = set()
             if conn is not None and prev_stock is not None:
                 known_rows = conn.execute(
                     "SELECT item_key FROM aqc_factor_items WHERE entity_name=? AND factor_code=? AND is_active=1",
@@ -1188,8 +1298,13 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 known_keys = {r[0] for r in known_rows}
                 if complete_list:
                     new_keys = [k for k in cur_keys if k not in known_keys]
-                    if code in ("17", "18", "28") and new_keys:
-                        picked = [k for k in new_keys[:20] if k in item_by_key]
+                    to_emit = new_keys[:_MAX_NEW_EVENTS_PER_CODE]
+                    deferred_keys = set(new_keys[_MAX_NEW_EVENTS_PER_CODE:])
+                    if deferred_keys:
+                        warns.append(f"{name}: L{code} 新增 {len(new_keys)} 条超单轮上限 "
+                                     f"{_MAX_NEW_EVENTS_PER_CODE}，剩余 {len(deferred_keys)} 条顺延下轮")
+                    if code in ("17", "18", "28") and to_emit:
+                        picked = [k for k in to_emit if k in item_by_key]
                         raw_items = [item_by_key[k] for k in picked]
                         if code == "17":
                             enriched = inflate_filing_items(sess, pid, raw_items)
@@ -1200,7 +1315,16 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                         for k, it in zip(picked, enriched):
                             item_by_key[k] = it
                             cur_keys[k] = _item_summary(code, it)
-                    for k in new_keys[:20]:
+                    # 16 双随机详情只在新增时抓：已入库条目复用库内 summary，不再每轮全量重抓详情页
+                    if code == "16" and to_emit:
+                        _nap()
+                        inflated = inflate_xunjian_items(
+                            sess, pid, code, [item_by_key[k] for k in to_emit], nap=_nap,
+                        )
+                        for k, it in zip(to_emit, inflated):
+                            item_by_key[k] = it
+                            cur_keys[k] = _item_summary(code, it)
+                    for k in to_emit:
                         s = cur_keys[k]
                         occur_d, cno, court_s, detail_txt = _detail_event_fields(code, item_by_key.get(k), day)
                         if code in ("17", "18", "12", "14", "16"):
@@ -1208,7 +1332,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                         else:
                             title_s = f"{label}新增：{s}｜{name}"
                         items.append(RawItem(
-                            source="aiqicha", source_id=next_sid(f"aqc_add{code}", k),
+                            source="aiqicha", source_id=stable_source_id(f"aqc_add{code}", name, k, day),
                             title=title_s,
                             occur_date=occur_d, url=f"{SITE}/company_detail_{pid}",
                             case_no=cno, court=court_s,
@@ -1222,13 +1346,13 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                                    "asset": _clean_val(item_by_key.get(k, {}).get("asset") or item_by_key.get(k, {}).get("标的物") or "")},
                         ))
                     for old_k in known_keys - set(cur_keys.keys()):
-                        conn.execute(
+                        wconn.execute(
                             "UPDATE aqc_factor_items SET is_active=0, updated_at=? WHERE entity_name=? AND factor_code=? AND item_key=?",
                             (day_ts, name, code, old_k),
                         )
                 elif total > prev_stock:
                     items.append(RawItem(
-                        source="aiqicha", source_id=next_sid(f"aqc_cnt{code}", f"{prev_stock}>{total}"),
+                        source="aiqicha", source_id=stable_source_id(f"aqc_cnt{code}", name, f"{prev_stock}>{total}", day),
                         title=f"{label}数量增加：{prev_stock} → {total}｜{name}",
                         occur_date=day, url=f"{SITE}/company_detail_{pid}",
                         raw_text=f"{name} {label}数量由 {prev_stock} 变为 {total}（明细未完全展开，需登录核查）",
@@ -1238,14 +1362,24 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
 
             if conn is not None:
                 for k, s in cur_keys.items():
-                    conn.execute(
-                        """INSERT INTO aqc_factor_items(entity_name, factor_code, item_key, summary, is_active, updated_at)
-                           VALUES(?,?,?,?,1,?)
-                           ON CONFLICT(entity_name, factor_code, item_key)
-                           DO UPDATE SET summary=excluded.summary, is_active=1, updated_at=excluded.updated_at""",
-                        (name, code, k, s, day_ts),
-                    )
-                conn.execute(
+                    if k in deferred_keys:
+                        continue  # 未处理的新增项不写库、不标 known，下轮重跑继续产出
+                    if code == "16" and k in known_keys:
+                        # 已入库的 16 记录保留原 summary（含已抓到的检查结果），不覆盖成未 inflate 的短摘要
+                        wconn.execute(
+                            "UPDATE aqc_factor_items SET is_active=1, updated_at=? "
+                            "WHERE entity_name=? AND factor_code=? AND item_key=?",
+                            (day_ts, name, code, k),
+                        )
+                    else:
+                        wconn.execute(
+                            """INSERT INTO aqc_factor_items(entity_name, factor_code, item_key, summary, is_active, updated_at)
+                               VALUES(?,?,?,?,1,?)
+                               ON CONFLICT(entity_name, factor_code, item_key)
+                               DO UPDATE SET summary=excluded.summary, is_active=1, updated_at=excluded.updated_at""",
+                            (name, code, k, s, day_ts),
+                        )
+                wconn.execute(
                     """INSERT INTO aqc_factor_base(entity_name, factor_code, stock_total, updated_at)
                        VALUES(?,?,?,?)
                        ON CONFLICT(entity_name, factor_code) DO UPDATE SET
@@ -1265,7 +1399,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 else:
                     total = int(cdata.get("total") or 0)
                 if conn is not None:
-                    conn.execute(
+                    wconn.execute(
                         """INSERT INTO aqc_factor_base(entity_name, factor_code, stock_total, updated_at)
                            VALUES(?,?,?,?)
                            ON CONFLICT(entity_name, factor_code) DO UPDATE SET
@@ -1321,12 +1455,12 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 ))
             if conn is not None:
                 for fcode, ik, summary in to_store:
-                    conn.execute(
+                    wconn.execute(
                         """INSERT OR IGNORE INTO aqc_factor_items(entity_name, factor_code, item_key, summary, is_active, updated_at)
                            VALUES(?,?,?,?,1,?)""",
                         (name, fcode, ik, summary, day_ts),
                     )
-                conn.execute(
+                wconn.execute(
                     "INSERT OR IGNORE INTO aqc_intel_state(entity_name, initialized_at) VALUES(?,?)",
                     (name, day_ts),
                 )
@@ -1336,7 +1470,7 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
         # ---- 32 对外投资存量计数 ----
         inv_d = basic.get("investRecordData")
         if isinstance(inv_d, dict) and inv_d.get("total") is not None and conn is not None:
-            conn.execute(
+            wconn.execute(
                 """INSERT INTO aqc_factor_base(entity_name, factor_code, stock_total, updated_at)
                    VALUES(?,?,?,?)
                    ON CONFLICT(entity_name, factor_code) DO UPDATE SET
@@ -1348,8 +1482,13 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
             errs.append(f"{name}: " + "; ".join(ent_sub_errs))
 
     if conn is not None:
+        # 走完整轮才落盘：flush 缓冲写操作 + 统一 commit（避免中途 pace.record commit 留下半成品状态）
+        buf.flush(conn)
         conn.commit()
     if searcher is not None:
         searcher.close()
     status = "ok" if not errs else ("partial" if ok_n else "failed")
-    return CollectResult("aiqicha", items, status, "; ".join(errs)[:800])
+    detail = "; ".join(errs + warns)
+    if len(detail) > _MAX_ERROR_LEN:
+        detail = detail[:_MAX_ERROR_LEN] + f"...(截断，共 {len(errs)} 条错误/{len(warns)} 条提示)"
+    return CollectResult("aiqicha", items, status, detail)
