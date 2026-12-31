@@ -765,6 +765,38 @@ class TestAqcNewFactorAdapter(unittest.TestCase):
         self.assertIn("增值税", s14)
         self.assertIn("100", s14)
 
+    def test_opennotice_detail_parsed_and_enriched(self):
+        """18 开庭公告：详情页 window.pageData 中的原被告/案由/正文要补进列表项与摘要。"""
+        import json as _json
+        from src.subagents.collector import aiqicha_adapter as aqc
+        pd = {"tabData": {"detail": {
+            "hearingDate": "2027-01-29 09:30", "caseNo": "(2026)渝0104民初1134号",
+            "caseReason": "建设工程施工合同纠纷", "court": "重庆市大渡口区人民法院",
+            "plaintifflist": ["重庆恩利防水工程有限公司"],
+            "defendantlist": ["重庆正弘朗源置业发展有限公司"],
+            "content": "本院受理原告重庆恩利防水工程有限公司与被告重庆正弘朗源置业发展有限公司建设工程施工合同纠纷一案",
+        }}}
+        class _Resp:
+            text = "<script>window.pageData = " + _json.dumps(pd, ensure_ascii=False) + ";</script>"
+        class _Sess:
+            def get(self, *a, **k):
+                return _Resp()
+        d = aqc.fetch_opennotice_detail(_Sess(), "28790257278093", "/detail/openNoticeDetail?pid=1&dataId=x")
+        self.assertEqual(d["plaintiff"], "重庆恩利防水工程有限公司")
+        self.assertEqual(d["defendant"], "重庆正弘朗源置业发展有限公司")
+        self.assertEqual(d["caseReason"], "建设工程施工合同纠纷")
+        out = aqc.inflate_opennotice_items(_Sess(), "28790257278093",
+                                           [{"dataId": "x", "caseNo": "(2026)渝0104民初1134号"}])
+        s = aqc._item_summary("18", out[0])
+        for part in ("案号：(2026)渝0104民初1134号", "法院：重庆市大渡口区人民法院",
+                     "原告：重庆恩利防水工程有限公司", "被告：重庆正弘朗源置业发展有限公司",
+                     "案由：建设工程施工合同纠纷"):
+            self.assertIn(part, s)
+        mapped = dl._map_aqc_item("18", out[0], "28790257278093")
+        self.assertEqual(mapped["plaintiff"], "重庆恩利防水工程有限公司")
+        self.assertEqual(mapped["defendant"], "重庆正弘朗源置业发展有限公司")
+        self.assertIn("案由：建设工程施工合同纠纷", mapped["summary"])
+
     def test_doublecheck_detail_result_parsed(self):
         """双随机抽检详情页内嵌 JSON 解析：未发现问题与异常项要分开给出。"""
         from src.subagents.collector import aiqicha_adapter as aqc

@@ -482,6 +482,78 @@ def fetch_doublecheck_result(sess, pid: str, detail_url: str) -> dict:
     return out
 
 
+def fetch_opennotice_detail(sess, pid: str, detail_url: str) -> dict:
+    """抓取爱企查开庭公告详情页（SSR window.pageData）中的原被告、案由、案号、法院、正文。"""
+    out = {"caseNo": "", "caseReason": "", "hearingDate": "", "court": "", "plaintiff": "",
+           "defendant": "", "content": "", "pureRole": "", "tribunal": ""}
+    if not detail_url:
+        return out
+    url = detail_url if detail_url.startswith("http") else f"{SITE}{detail_url}"
+    try:
+        r = sess.get(url, headers={"Referer": f"{SITE}/company_detail_{pid}"}, timeout=25)
+        text = r.text or ""
+        key = "window.pageData = "
+        i = text.find(key)
+        if i < 0:
+            return out
+        pd = json.JSONDecoder().raw_decode(text[i + len(key):])[0]
+        detail = ((pd.get("tabData") or {}).get("detail") or {})
+        if not isinstance(detail, dict):
+            return out
+        def _name_str(v):
+            if isinstance(v, list):
+                names = []
+                for x in v:
+                    if isinstance(x, str) and x.strip():
+                        names.append(x.strip())
+                    elif isinstance(x, dict) and x.get("name"):
+                        names.append(str(x["name"]).strip())
+                return "、".join(dict.fromkeys(names))
+            if isinstance(v, dict):
+                names = []
+                for vv in v.values():
+                    names.extend(filter(None, _name_str(vv).split("、")))
+                return "、".join(dict.fromkeys(names))
+            return str(v).strip() if isinstance(v, str) else ""
+        pl = _name_str(detail.get("plaintifflist") or detail.get("plaintiff") or
+                       (detail.get("relatedCompanies") or {}).get("原告"))
+        df = _name_str(detail.get("defendantlist") or detail.get("defendant") or
+                       (detail.get("relatedCompanies") or {}).get("被告"))
+        for k in ("caseNo", "caseReason", "hearingDate", "court", "content", "pureRole", "tribunal"):
+            v = _clean_val(detail.get(k))
+            if v:
+                out[k] = v
+        out["plaintiff"] = pl
+        out["defendant"] = df
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def inflate_opennotice_items(sess, pid: str, items: list[dict]) -> list[dict]:
+    """18 开庭公告：列表项只有案号/法院/开庭日，逐条打开详情页补原被告、案由和公告正文。"""
+    out: list[dict] = []
+    for it in items:
+        it = dict(it)
+        need = not (_clean_val(it.get("plaintiff")) and _clean_val(it.get("defendant")))
+        if need:
+            du = _clean_val(it.get("detailUrl"))
+            if not du and it.get("dataId"):
+                du = f"/detail/openNoticeDetail?pid={pid}&dataId={it['dataId']}"
+            d = fetch_opennotice_detail(sess, pid, du)
+            for k in ("caseNo", "caseReason", "hearingDate", "court", "content", "pureRole", "tribunal"):
+                if d.get(k) and not _clean_val(it.get(k)):
+                    it[k] = d[k]
+            if d.get("plaintiff"):
+                it["plaintiff"] = d["plaintiff"]
+            if d.get("defendant"):
+                it["defendant"] = d["defendant"]
+            if d.get("content"):
+                it["content"] = d["content"]
+        out.append(it)
+    return out
+
+
 def inflate_xunjian_items(sess, pid: str, code: str, items: list[dict]) -> list[dict]:
     """16 抽查检查：双随机抽检列表项不含检查结果，逐条抓详情页补 inspectionResult。
 
@@ -617,6 +689,36 @@ def _clean_val(v: Any) -> str:
     return "" if s in ("-", "--") else s
 
 
+def _opennotice_summary(item: dict) -> str:
+    """18 开庭公告摘要：案号、法院、原告、被告、案由（缺失项不编造）。"""
+    case_no = _clean_val(item.get("caseNo") or item.get("caseNumber"))
+    court = _clean_val(item.get("court") or item.get("courtName"))
+    plaintiff = _clean_val(item.get("plaintiff"))
+    if not plaintiff and isinstance(item.get("plaintifflist"), list):
+        plaintiff = "、".join(str(x).strip() for x in item["plaintifflist"] if str(x).strip())
+    defendant = _clean_val(item.get("defendant"))
+    if not defendant and isinstance(item.get("defendantlist"), list):
+        defendant = "、".join(str(x).strip() for x in item["defendantlist"] if str(x).strip())
+    reason = _clean_val(item.get("caseReason") or item.get("cause"))
+    if not reason and _clean_val(item.get("content")):
+        reason = _clean_val(item.get("content"))[:80]
+    hearing = _clean_val(item.get("hearingDate") or item.get("date"))
+    parts = []
+    if case_no:
+        parts.append(f"案号：{case_no}")
+    if court:
+        parts.append(f"法院：{court}")
+    if plaintiff:
+        parts.append(f"原告：{plaintiff}")
+    if defendant:
+        parts.append(f"被告：{defendant}")
+    if reason:
+        parts.append(f"案由：{reason}")
+    if hearing:
+        parts.append(f"开庭：{hearing}")
+    return "｜".join(parts)[:300]
+
+
 def _item_summary(code: str, item: dict) -> str:
     if code == "28":
         pledgor = item.get("equalityPledgor") or ""
@@ -639,9 +741,7 @@ def _item_summary(code: str, item: dict) -> str:
         parts = [_clean_val(item.get("caseNumber")), _clean_val(item.get("court")), _clean_val(item.get("date"))]
         return " ".join(p for p in parts if p)[:120]
     if code == "18":
-        parts = [_clean_val(item.get("caseNo")), _clean_val(item.get("court")),
-                 _clean_val(item.get("hearingDate")), _clean_val(item.get("caseReason"))]
-        return " ".join(p for p in parts if p)[:120]
+        return _opennotice_summary(item)
     if code == "12":
         parts = [
             _clean_val(item.get("enterReason")), _clean_val(item.get("authority")),
@@ -679,7 +779,7 @@ def _detail_event_fields(code: str, item: dict | None, day: str) -> tuple[str, s
         court = _clean_val(item.get("court"))
         hd = _clean_val(item.get("hearingDate"))
         occur = hd[:10] or day
-        detail_txt = " ".join(x for x in (hd, case_no, court) if x) or "新增开庭"
+        detail_txt = _opennotice_summary(item) or "新增开庭"
         return occur, case_no, court, detail_txt
     if code == "12":
         auth = _clean_val(item.get("authority"))
@@ -934,6 +1034,12 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                 known_keys = {r[0] for r in known_rows}
                 if complete_list:
                     new_keys = [k for k in cur_keys if k not in known_keys]
+                    if code == "18" and new_keys:
+                        picked = [k for k in new_keys[:20] if k in item_by_key]
+                        enriched = inflate_opennotice_items(sess, pid, [item_by_key[k] for k in picked])
+                        for k, it in zip(picked, enriched):
+                            item_by_key[k] = it
+                            cur_keys[k] = _item_summary(code, it)
                     for k in new_keys[:20]:
                         s = cur_keys[k]
                         occur_d, cno, court_s, detail_txt = _detail_event_fields(code, item_by_key.get(k), day)

@@ -161,8 +161,12 @@ class TestAiqichaJudicialListAndT1Dedup(unittest.TestCase):
             self.assertEqual(by_sub["18 开庭公告"]["case_no"], "(2027)川01民初88号")
             self.assertEqual(by_sub["18 开庭公告"]["occur_date"], "2027-03-01")
             # 占位符 '-' 清洗校验：案号为 '-' 时归空且不进标题
-            occ2, cno2, _, txt2 = aiqicha_adapter._detail_event_fields("18", {"caseNo": "-", "court": "某法院", "hearingDate": "2026-09-07"}, "2026-12-29")
-            self.assertEqual((cno2, txt2), ("", "2026-09-07 某法院"))
+            occ2, cno2, court2, txt2 = aiqicha_adapter._detail_event_fields("18", {"caseNo": "-", "court": "某法院", "hearingDate": "2026-09-07"}, "2026-12-29")
+            self.assertEqual(cno2, "")
+            self.assertEqual(court2, "某法院")
+            self.assertIn("法院：某法院", txt2)
+            self.assertIn("开庭：2026-09-07", txt2)
+            self.assertNotIn("案号：", txt2)
 
             # 第三轮：幂等复跑无新事件
             r3 = _run_aqc(conn, {"sources": {"aiqicha_profile": "x"}, "pace": {"aiqicha_sub_interval_sec": 0}},
