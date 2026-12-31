@@ -601,13 +601,17 @@ def fetch_opennotice_detail(sess, pid: str, detail_url: str) -> dict:
     return out
 
 
-def inflate_opennotice_items(sess, pid: str, items: list[dict]) -> list[dict]:
+def inflate_opennotice_items(sess, pid: str, items: list[dict], nap=None) -> list[dict]:
     """18 开庭公告：列表项只有案号/法院/开庭日，逐条打开详情页补原被告、案由和公告正文。"""
     out: list[dict] = []
+    fetched = 0
     for it in items:
         it = dict(it)
         need = not (_clean_val(it.get("plaintiff")) and _clean_val(it.get("defendant")))
         if need:
+            if fetched and nap is not None:
+                nap()
+            fetched += 1
             du = _clean_val(it.get("detailUrl"))
             if not du and it.get("dataId"):
                 du = f"/detail/openNoticeDetail?pid={pid}&dataId={it['dataId']}"
@@ -702,10 +706,12 @@ def fetch_filing_detail(sess, pid: str, detail_url: str) -> dict:
     return out
 
 
-def inflate_filing_items(sess, pid: str, items: list[dict]) -> list[dict]:
+def inflate_filing_items(sess, pid: str, items: list[dict], nap=None) -> list[dict]:
     """17 立案信息：列表 relatedCompanies 可能有当事人，仍打开详情页核对并补全。"""
     out: list[dict] = []
-    for it in items:
+    for i, it in enumerate(items):
+        if i and nap is not None:
+            nap()
         it = dict(it)
         pl = _party_from_related(it, "plaintiff")
         df = _party_from_related(it, "defendant")
@@ -738,10 +744,12 @@ def fetch_equitypledge_detail(sess, pid: str, detail_url: str) -> dict:
     return out
 
 
-def inflate_equitypledge_items(sess, pid: str, items: list[dict]) -> list[dict]:
+def inflate_equitypledge_items(sess, pid: str, items: list[dict], nap=None) -> list[dict]:
     """28 股权出质：列表只有出质人/质权人/状态，点详情页补出质数额、标的企业等。"""
     out: list[dict] = []
-    for it in items:
+    for i, it in enumerate(items):
+        if i and nap is not None:
+            nap()
         it = dict(it)
         d = fetch_equitypledge_detail(sess, pid, _clean_val(it.get("detailUrl")))
         for k, v in d.items():
@@ -1319,12 +1327,13 @@ def collect(cfg: dict, entities: list[dict], pace: PaceState,
                     if code in ("17", "18", "28") and to_emit:
                         picked = [k for k in to_emit if k in item_by_key]
                         raw_items = [item_by_key[k] for k in picked]
+                        _nap()
                         if code == "17":
-                            enriched = inflate_filing_items(sess, pid, raw_items)
+                            enriched = inflate_filing_items(sess, pid, raw_items, nap=_nap)
                         elif code == "18":
-                            enriched = inflate_opennotice_items(sess, pid, raw_items)
+                            enriched = inflate_opennotice_items(sess, pid, raw_items, nap=_nap)
                         else:
-                            enriched = inflate_equitypledge_items(sess, pid, raw_items)
+                            enriched = inflate_equitypledge_items(sess, pid, raw_items, nap=_nap)
                         for k, it in zip(picked, enriched):
                             item_by_key[k] = it
                             cur_keys[k] = _item_summary(code, it)
